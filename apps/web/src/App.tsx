@@ -54,9 +54,7 @@ export function App() {
   );
 
   return desktop ? (
-    <div className="felt-page">
-      <div className="felt-desk">{inner}</div>
-    </div>
+    <div className="felt-desk">{inner}</div>
   ) : (
     <div className="felt-frame" style={{ overflow: "hidden" }}>{inner}</div>
   );

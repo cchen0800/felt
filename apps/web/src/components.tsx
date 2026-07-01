@@ -113,18 +113,34 @@ export function SeatPod({ s }: { s: SeatView }) {
 
 // ---------------- board + pot ----------------
 
-export function Board({ view }: { view: TableView }) {
+export function Board({ view, desktop = false }: { view: TableView; desktop?: boolean }) {
   const slots = [0, 1, 2, 3, 4].map((i) => view.board[i] ?? null);
+  const pot = (
+    <div style={{ fontSize: desktop ? 14 : 12, letterSpacing: 1.4, color: "var(--f-faint)", fontWeight: 600 }}>
+      {desktop && "TOTAL POT "}
+      {!desktop && "POT "}&nbsp;<span style={{ color: "var(--f-pot-num)", fontFamily: "var(--f-num-font)" }}>{view.pot.toLocaleString()}</span>
+    </div>
+  );
+  const cards = (
+    <div style={{ display: "flex", gap: desktop ? 9 : 7 }}>
+      {slots.map((c, i) => (
+        <PlayingCard key={i} card={c} size={desktop ? "lg" : "md"} />
+      ))}
+    </div>
+  );
   return (
-    <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}>
-      <div style={{ display: "flex", gap: 7 }}>
-        {slots.map((c, i) => (
-          <PlayingCard key={i} card={c} size="md" />
-        ))}
-      </div>
-      <div style={{ fontSize: 12, letterSpacing: 1.5, color: "var(--f-faint)", fontWeight: 600 }}>
-        POT&nbsp;&nbsp;<span style={{ color: "var(--f-pot-num)", fontFamily: "var(--f-num-font)" }}>{view.pot.toLocaleString()}</span>
-      </div>
+    <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: desktop ? 14 : 12 }}>
+      {desktop ? (
+        <>
+          {pot}
+          {cards}
+        </>
+      ) : (
+        <>
+          {cards}
+          {pot}
+        </>
+      )}
     </div>
   );
 }
@@ -134,21 +150,22 @@ export function Board({ view }: { view: TableView }) {
 /** Spread k opponents across the top arc of the ellipse (hero owns the bottom). */
 function arcPos(i: number, k: number, desktop: boolean): React.CSSProperties {
   const cx = 50;
-  const cy = desktop ? 46 : 43;
-  const rx = desktop ? 37 : 52;
-  const ry = desktop ? 41 : 46;
+  const cy = desktop ? 50 : 43;
+  const rx = desktop ? 42 : 52;
+  const ry = desktop ? 44 : 46;
   const a = ((130 + ((i + 1) / (k + 1)) * 280) * Math.PI) / 180;
   return { left: `${cx + rx * Math.cos(a)}%`, top: `${cy + ry * Math.sin(a)}%`, transform: "translate(-50%,-50%)" };
 }
 
 function Felt({ desktop }: { desktop: boolean }) {
   const inset: React.CSSProperties = desktop
-    ? { top: "10%", left: "16%", right: "16%", bottom: "16%" }
+    ? { top: "9%", left: "12%", right: "12%", bottom: "9%" }
     : { top: "-7%", left: "-7%", right: "-7%", bottom: "-6%" };
+  const radius = desktop ? 9999 : "50%"; // stadium/racetrack on desktop, ellipse on mobile
   return (
-    <div style={{ position: "absolute", ...inset, borderRadius: "50%", background: "var(--f-felt-bg)", border: "1px solid var(--f-felt-border)", boxShadow: "inset 0 10px 46px rgba(0,0,0,.34)", zIndex: 0, pointerEvents: "none" }}>
-      <div style={{ position: "absolute", inset: 16, borderRadius: "50%", border: "1px solid var(--f-felt-inner)" }} />
-      <div style={{ position: "absolute", top: "33%", left: 0, right: 0, textAlign: "center", fontFamily: "var(--f-brand-font)", fontStyle: "var(--f-brand-style)", fontSize: desktop ? 40 : 34, fontWeight: 700, letterSpacing: 1, color: "var(--f-felt-logo)" }}>
+    <div style={{ position: "absolute", ...inset, borderRadius: radius, background: "var(--f-felt-bg)", border: desktop ? "2px solid var(--f-felt-border)" : "1px solid var(--f-felt-border)", boxShadow: desktop ? "inset 0 14px 70px rgba(0,0,0,.32), 0 30px 70px -24px rgba(0,0,0,.4)" : "inset 0 10px 46px rgba(0,0,0,.34)", zIndex: 0, pointerEvents: "none" }}>
+      <div style={{ position: "absolute", inset: desktop ? 20 : 16, borderRadius: radius, border: "1px solid var(--f-felt-inner)" }} />
+      <div style={{ position: "absolute", top: desktop ? "62%" : "33%", left: 0, right: 0, textAlign: "center", fontFamily: "var(--f-brand-font)", fontStyle: "var(--f-brand-style)", fontSize: desktop ? 44 : 34, fontWeight: 700, letterSpacing: 1, color: "var(--f-felt-logo)" }}>
         Felt
       </div>
     </div>
@@ -177,12 +194,12 @@ export function OvalTable({ view, desktop = false }: { view: TableView; desktop?
           </div>
         ))}
 
-        <div style={{ position: "absolute", top: desktop ? "46%" : "43%", left: "50%", transform: "translate(-50%,-50%)" }}>
-          <Board view={view} />
+        <div style={{ position: "absolute", top: desktop ? "40%" : "43%", left: "50%", transform: "translate(-50%,-50%)" }}>
+          <Board view={view} desktop={desktop} />
         </div>
 
         {hero && (
-          <div style={{ position: "absolute", bottom: desktop ? "6%" : 4, left: "50%", transform: "translateX(-50%)", display: "flex", flexDirection: "column", alignItems: "center", gap: 10 }}>
+          <div style={{ position: "absolute", bottom: desktop ? "3%" : 4, left: "50%", transform: "translateX(-50%)", display: "flex", flexDirection: "column", alignItems: "center", gap: 10 }}>
             <div style={{ display: "flex", gap: 10 }}>
               <PlayingCard card={hero.holeCards?.[0] ?? (hero.hasCards ? "back" : null)} size="lg" tilt={-4} />
               <PlayingCard card={hero.holeCards?.[1] ?? (hero.hasCards ? "back" : null)} size="lg" tilt={4} />
@@ -321,9 +338,9 @@ function RaisePanel({ view, onClose }: { view: TableView; onClose: () => void })
 export function SeatPicker({ view, desktop = false }: { view: TableView; desktop?: boolean }) {
   const [buyIn, setBuyIn] = useState(100);
   const cx = 50;
-  const cy = desktop ? 46 : 46;
-  const rx = desktop ? 37 : 54;
-  const ry = desktop ? 41 : 48;
+  const cy = desktop ? 50 : 46;
+  const rx = desktop ? 42 : 54;
+  const ry = desktop ? 44 : 48;
   return (
     <div style={{ flex: 1, position: "relative", zIndex: 2, display: "flex", flexDirection: "column" }}>
       <div style={{ flex: 1, position: "relative" }}>

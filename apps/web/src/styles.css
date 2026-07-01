@@ -41,33 +41,28 @@ button {
   flex-direction: column;
   position: relative;
 }
-/* Desktop: a contained, detailed table card centered on a dark page (matches the
-   Claude-design desktop layout). Mobile keeps the full-bleed portrait frame. */
-.felt-page {
-  min-height: 100dvh;
-  background: #0e0e12;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 26px 24px;
-}
+/* Desktop: a full-window casino table (Ignition-style) — a big racetrack felt
+   filling the screen, seats around the rail, and a full-width action bar pinned
+   at the bottom. Mobile keeps the full-bleed portrait frame. */
 .felt-desk {
   position: relative;
-  width: min(1120px, 94vw);
-  height: min(700px, 88vh);
+  width: 100%;
+  min-height: 100dvh;
+  height: 100dvh;
   background: var(--f-bg);
-  border: 1px solid var(--f-frame-border);
-  border-radius: 26px;
-  box-shadow: 0 44px 90px -34px rgba(0, 0, 0, 0.7);
   overflow: hidden;
   display: flex;
   flex-direction: column;
 }
+/* The dock becomes a full-width bottom action bar on desktop. */
 @media (min-width: 900px) {
   .felt-dock {
-    max-width: 560px;
+    border-top: 1px solid var(--f-surface-border);
+    padding: 18px 24px calc(20px + env(safe-area-inset-bottom));
+  }
+  .felt-dock > * {
+    max-width: 640px;
     margin: 0 auto;
-    width: 100%;
   }
 }
 .felt-blob {
