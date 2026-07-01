@@ -73,6 +73,10 @@ export const TableView = z.object({
   currentBet: z.number(),
   buttonSeat: z.number().nullable(),
   toActSeat: z.number().nullable(),
+  /** Epoch ms when the current actor's clock (base + time bank) expires. */
+  deadlineTs: z.number().nullable(),
+  /** Server clock at send time — clients render the countdown against this, not local time. */
+  serverNow: z.number(),
   youSeat: z.number().nullable(),
   isHost: z.boolean(),
   seats: z.array(SeatView),

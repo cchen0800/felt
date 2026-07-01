@@ -10,6 +10,7 @@ import {
   type LegalActions,
 } from "@felt/engine";
 import type { LegalView, SeatView, TableView } from "@felt/protocol";
+import { realClock, type Clock, type TimerHandle } from "./clock";
 import { SessionLedger, type Settlement } from "./ledger";
 import { cryptoRandomInt } from "./rng";
 
@@ -24,6 +25,10 @@ export interface TableConfig {
   smallBlind: number;
   bigBlind: number;
   maxSeats: number;
+  /** Base seconds a player has to act before the time bank kicks in. */
+  actionMs: number;
+  /** Per-player reserve time (ms), consumed when they exceed the base grant. */
+  timeBankMs: number;
 }
 
 const n = (b: bigint): number => Number(b);
@@ -51,9 +56,30 @@ export class Table {
   private reveal = new Set<number>();
   private ledger = new SessionLedger();
 
-  constructor(id: string, config: TableConfig) {
+  // --- action timer / time bank ---
+  private clock: Clock;
+  private timer: TimerHandle | null = null;
+  private turnStartedAt = 0;
+  private deadlineTs: number | null = null;
+  private bankMs = new Map<string, number>(); // userId -> remaining time bank
+  private onChange: () => void = () => {};
+
+  constructor(id: string, config: TableConfig, clock: Clock = realClock) {
     this.id = id;
     this.config = config;
+    this.clock = clock;
+  }
+
+  /** The connection layer registers this so timer-driven changes get broadcast. */
+  setOnChange(cb: () => void): void {
+    this.onChange = cb;
+  }
+  timeBankOf(userId: string): number {
+    return this.bankMs.get(userId) ?? this.config.timeBankMs;
+  }
+  private userIdAt(seatNo: number): string | undefined {
+    for (const s of this.seats.values()) if (s.seatNo === seatNo) return s.userId;
+    return undefined;
   }
 
   seatOf(userId: string): number | undefined {
@@ -75,6 +101,7 @@ export class Table {
     this.seats.set(seatNo, { userId, name, seatNo, stack: BigInt(buyIn) });
     this.byUser.set(userId, seatNo);
     this.ledger.buyIn(userId, BigInt(buyIn));
+    if (!this.bankMs.has(userId)) this.bankMs.set(userId, this.config.timeBankMs);
     if (!this.hostUserId) this.hostUserId = userId; // first to sit hosts (Phase 1)
   }
 
@@ -121,6 +148,7 @@ export class Table {
       deck,
     );
     this.afterEngineStep();
+    this.arm();
   }
 
   act(userId: string, action: Action): void {
@@ -128,8 +156,54 @@ export class Table {
     const seatNo = this.byUser.get(userId);
     if (seatNo === undefined) throw new Error("not seated");
     if (this.hand.toAct !== seatNo) throw new Error("not your turn");
+    this.disarm();
+    this.chargeTimeBank(userId);
     this.hand = applyAction(this.hand, action);
     this.afterEngineStep();
+    this.arm();
+  }
+
+  // ---- action timer / time bank ----
+
+  private arm(): void {
+    this.disarm();
+    if (!this.hand || this.hand.street === "complete" || this.hand.toAct === null) {
+      this.deadlineTs = null;
+      return;
+    }
+    const userId = this.userIdAt(this.hand.toAct);
+    const bank = userId ? this.timeBankOf(userId) : 0;
+    const total = this.config.actionMs + bank;
+    this.turnStartedAt = this.clock.now();
+    this.deadlineTs = this.turnStartedAt + total;
+    this.timer = this.clock.schedule(total, () => this.onTimeout());
+  }
+
+  private disarm(): void {
+    if (this.timer !== null) {
+      this.clock.cancel(this.timer);
+      this.timer = null;
+    }
+  }
+
+  /** Deduct any time used beyond the base grant from the player's bank. */
+  private chargeTimeBank(userId: string): void {
+    const over = this.clock.now() - this.turnStartedAt - this.config.actionMs;
+    if (over > 0) this.bankMs.set(userId, Math.max(0, this.timeBankOf(userId) - over));
+  }
+
+  /** The acting player ran out of time: bank is spent; auto-check if free, else fold. */
+  private onTimeout(): void {
+    this.timer = null;
+    if (!this.hand || this.hand.street === "complete" || this.hand.toAct === null) return;
+    const userId = this.userIdAt(this.hand.toAct);
+    if (userId) this.bankMs.set(userId, 0);
+    const la = legalActions(this.hand);
+    const action: Action = la && la.canCheck ? { kind: "check" } : { kind: "fold" };
+    this.hand = applyAction(this.hand, action);
+    this.afterEngineStep();
+    this.arm();
+    this.onChange(); // wake the connection layer to broadcast the auto-action
   }
 
   private afterEngineStep(): void {
@@ -225,6 +299,8 @@ export class Table {
       currentBet: h ? n(h.currentBet) : 0,
       buttonSeat: this.buttonSeat,
       toActSeat: h ? h.toAct : null,
+      deadlineTs: this.deadlineTs,
+      serverNow: this.clock.now(),
       youSeat,
       isHost: this.isHost(userId),
       seats,
@@ -242,7 +318,13 @@ export class TableRegistry {
   getOrCreate(id: string): Table {
     let t = this.tables.get(id);
     if (!t) {
-      t = new Table(id, { smallBlind: 1, bigBlind: 2, maxSeats: 9 });
+      t = new Table(id, {
+        smallBlind: 1,
+        bigBlind: 2,
+        maxSeats: 9,
+        actionMs: 20_000,
+        timeBankMs: 30_000,
+      });
       this.tables.set(id, t);
     }
     return t;

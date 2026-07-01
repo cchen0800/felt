@@ -65,7 +65,9 @@ export function registerGame(app: FastifyInstance, registry: TableRegistry): voi
           conn.userId = msg.userId;
           conn.name = msg.name;
           conn.tableId = msg.tableId;
-          registry.getOrCreate(msg.tableId);
+          const table = registry.getOrCreate(msg.tableId);
+          // Timer-driven auto-actions (fold/check on timeout) broadcast via this.
+          table.setOnChange(() => broadcast(msg.tableId));
           let set = tableSockets.get(msg.tableId);
           if (!set) tableSockets.set(msg.tableId, (set = new Set()));
           set.add(conn);

@@ -8,11 +8,13 @@ function deckWith(prefix: string[]): Card[] {
   return [...p, ...rest];
 }
 
-const cfg = { smallBlind: 1, bigBlind: 2, maxSeats: 9 };
+const cfg = { smallBlind: 1, bigBlind: 2, maxSeats: 9, actionMs: 20_000, timeBankMs: 30_000 };
+// stub clock: these tests drive actions directly, so no real timers should fire
+const stub = { now: () => 0, schedule: () => 0, cancel: () => {} };
 
 describe("Table seating", () => {
   it("first to sit becomes host; rejects taken seats and double-sitting", () => {
-    const t = new Table("t1", cfg);
+    const t = new Table("t1", cfg, stub);
     t.sit("u0", "Alice", 0, 100);
     t.sit("u1", "Bob", 1, 100);
     expect(t.isHost("u0")).toBe(true);
@@ -24,7 +26,7 @@ describe("Table seating", () => {
 
 describe("redaction — hole cards never leak to other players", () => {
   it("during a live hand each player sees only their own cards", () => {
-    const t = new Table("t1", cfg);
+    const t = new Table("t1", cfg, stub);
     t.sit("u0", "Alice", 0, 100);
     t.sit("u1", "Bob", 1, 100);
     t.sit("u2", "Cara", 2, 100);
@@ -44,7 +46,7 @@ describe("redaction — hole cards never leak to other players", () => {
 
 describe("only the seat to act may act", () => {
   it("rejects out-of-turn actions", () => {
-    const t = new Table("t1", cfg);
+    const t = new Table("t1", cfg, stub);
     t.sit("u0", "Alice", 0, 100);
     t.sit("u1", "Bob", 1, 100);
     t.sit("u2", "Cara", 2, 100);
@@ -61,7 +63,7 @@ describe("full hand settles chips back to seats + reveals at showdown", () => {
       "2c", "3h", "As", "7d", "8c", "Ks", // holes: seat1=2c7d, seat2=3h8c, seat0=AsKs
       "4d", "Qs", "Js", "Ts", "5c", "2d", "6c", "9h",
     ]);
-    const t = new Table("t1", cfg);
+    const t = new Table("t1", cfg, stub);
     t.sit("u0", "Alice", 0, 100);
     t.sit("u1", "Bob", 1, 100);
     t.sit("u2", "Cara", 2, 100);
@@ -97,7 +99,7 @@ describe("settlement after a hand", () => {
       "2c", "3h", "As", "7d", "8c", "Ks",
       "4d", "Qs", "Js", "Ts", "5c", "2d", "6c", "9h",
     ]);
-    const t = new Table("t1", cfg);
+    const t = new Table("t1", cfg, stub);
     t.sit("u0", "Alice", 0, 100);
     t.sit("u1", "Bob", 1, 100);
     t.sit("u2", "Cara", 2, 100);
