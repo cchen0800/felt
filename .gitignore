@@ -1,0 +1,29 @@
+# secrets — never commit
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+.secrets
+secrets/*
+!secrets/.gitkeep
+
+# data / backups
+*.db
+*.sqlite*
+backups/*
+!backups/.gitkeep
+
+# deps / build artifacts
+node_modules/
+dist/
+.vite/
+dev-dist/
+apps/*/dist/
+packages/*/dist/
+
+# os / logs
+.DS_Store
+*.log
+npm-debug.log*
+pnpm-debug.log*

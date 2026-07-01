@@ -1,0 +1,43 @@
+name: felt
+
+services:
+  app:
+    build: { context: ., dockerfile: apps/server/Dockerfile }
+    image: felt-app:latest
+    restart: unless-stopped
+    env_file: [.env]
+    ports: ["127.0.0.1:18091:3000"] # loopback only; shared Caddy proxies here
+    depends_on:
+      postgres: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://localhost:3000/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+      start_period: 20s
+    logging: { driver: json-file, options: { max-size: "10m", max-file: "5" } }
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: felt
+      POSTGRES_DB: felt
+      POSTGRES_PASSWORD_FILE: /run/secrets/pg_password
+    secrets: [pg_password]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./backups:/backups
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U felt -d felt"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }
+
+volumes:
+  pgdata: {}
+
+secrets:
+  pg_password:
+    file: ./secrets/pg_password.txt
