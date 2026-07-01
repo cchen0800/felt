@@ -385,7 +385,11 @@ export function Settings({ current, onPick, onClose }: { current: ThemeId; onPic
 // ---------------- primitives ----------------
 
 function DockWrap({ children }: { children: React.ReactNode }) {
-  return <div style={{ position: "relative", zIndex: 3, padding: "14px 16px 24px", background: "var(--f-dock-fade)" }}>{children}</div>;
+  return (
+    <div className="felt-dock" style={{ position: "relative", zIndex: 3, padding: "14px 16px 24px", background: "var(--f-dock-fade)" }}>
+      {children}
+    </div>
+  );
 }
 
 export function PrimaryBtn({ label, onClick, grow }: { label: string; onClick: () => void; grow?: boolean }) {
