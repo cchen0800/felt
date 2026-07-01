@@ -9,6 +9,7 @@ export function App() {
   const { view, name, gated } = useStore();
   const [screen, setScreen] = useState<"table" | "settings">("table");
   const [theme, setThemeState] = useState<ThemeId>(loadThemeId());
+  const desktop = useIsDesktop();
 
   useEffect(() => {
     checkGate().then((ok) => {
@@ -30,24 +31,47 @@ export function App() {
   if (!gated) return <GateScreen />;
   if (!name) return <NameGate />;
 
-  return (
-    <div className="felt-frame" style={{ overflow: "hidden" }}>
+  const content =
+    screen === "settings" ? (
+      <Settings current={theme} onPick={pickTheme} onClose={() => setScreen("table")} />
+    ) : !view ? (
+      <Center>Connecting to the table…</Center>
+    ) : view.youSeat === null ? (
+      <SeatPicker view={view} desktop={desktop} />
+    ) : (
+      <>
+        <OvalTable view={view} desktop={desktop} />
+        <Dock view={view} />
+      </>
+    );
+
+  const inner = (
+    <>
       <div className="felt-blob" />
       <TopBar inSettings={screen === "settings"} onToggleSettings={() => setScreen((s) => (s === "settings" ? "table" : "settings"))} />
-      {screen === "settings" ? (
-        <Settings current={theme} onPick={pickTheme} onClose={() => setScreen("table")} />
-      ) : !view ? (
-        <Center>Connecting to the table…</Center>
-      ) : view.youSeat === null ? (
-        <SeatPicker view={view} />
-      ) : (
-        <>
-          <OvalTable view={view} />
-          <Dock view={view} />
-        </>
-      )}
-    </div>
+      {content}
+    </>
   );
+
+  return desktop ? (
+    <div className="felt-page">
+      <div className="felt-desk">{inner}</div>
+    </div>
+  ) : (
+    <div className="felt-frame" style={{ overflow: "hidden" }}>{inner}</div>
+  );
+}
+
+function useIsDesktop(): boolean {
+  const q = "(min-width: 900px)";
+  const [is, setIs] = useState(() => (typeof window !== "undefined" ? window.matchMedia(q).matches : false));
+  useEffect(() => {
+    const m = window.matchMedia(q);
+    const h = () => setIs(m.matches);
+    m.addEventListener("change", h);
+    return () => m.removeEventListener("change", h);
+  }, []);
+  return is;
 }
 
 function TopBar({ inSettings, onToggleSettings }: { inSettings: boolean; onToggleSettings: () => void }) {

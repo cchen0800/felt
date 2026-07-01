@@ -41,12 +41,29 @@ button {
   flex-direction: column;
   position: relative;
 }
-/* Desktop: fill the screen — the oval goes landscape (seats use % positions so
-   they follow), and the dock/top bar stay centered and readable. */
-@media (min-width: 860px) {
-  .felt-frame {
-    max-width: min(1500px, 94vw);
-  }
+/* Desktop: a contained, detailed table card centered on a dark page (matches the
+   Claude-design desktop layout). Mobile keeps the full-bleed portrait frame. */
+.felt-page {
+  min-height: 100dvh;
+  background: #0e0e12;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 26px 24px;
+}
+.felt-desk {
+  position: relative;
+  width: min(1120px, 94vw);
+  height: min(700px, 88vh);
+  background: var(--f-bg);
+  border: 1px solid var(--f-frame-border);
+  border-radius: 26px;
+  box-shadow: 0 44px 90px -34px rgba(0, 0, 0, 0.7);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+@media (min-width: 900px) {
   .felt-dock {
     max-width: 560px;
     margin: 0 auto;

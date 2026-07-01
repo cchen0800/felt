@@ -132,24 +132,30 @@ export function Board({ view }: { view: TableView }) {
 // ---------------- oval table ----------------
 
 /** Spread k opponents across the top arc of the ellipse (hero owns the bottom). */
-function arcPos(i: number, k: number): React.CSSProperties {
-  const cx = 50, cy = 43, rx = 52, ry = 46;
+function arcPos(i: number, k: number, desktop: boolean): React.CSSProperties {
+  const cx = 50;
+  const cy = desktop ? 46 : 43;
+  const rx = desktop ? 37 : 52;
+  const ry = desktop ? 41 : 46;
   const a = ((130 + ((i + 1) / (k + 1)) * 280) * Math.PI) / 180;
   return { left: `${cx + rx * Math.cos(a)}%`, top: `${cy + ry * Math.sin(a)}%`, transform: "translate(-50%,-50%)" };
 }
 
-function Felt() {
+function Felt({ desktop }: { desktop: boolean }) {
+  const inset: React.CSSProperties = desktop
+    ? { top: "10%", left: "16%", right: "16%", bottom: "16%" }
+    : { top: "-7%", left: "-7%", right: "-7%", bottom: "-6%" };
   return (
-    <div style={{ position: "absolute", top: "-7%", left: "-7%", right: "-7%", bottom: "-6%", borderRadius: "50%", background: "var(--f-felt-bg)", border: "1px solid var(--f-felt-border)", boxShadow: "inset 0 10px 46px rgba(0,0,0,.34)", zIndex: 0, pointerEvents: "none" }}>
+    <div style={{ position: "absolute", ...inset, borderRadius: "50%", background: "var(--f-felt-bg)", border: "1px solid var(--f-felt-border)", boxShadow: "inset 0 10px 46px rgba(0,0,0,.34)", zIndex: 0, pointerEvents: "none" }}>
       <div style={{ position: "absolute", inset: 16, borderRadius: "50%", border: "1px solid var(--f-felt-inner)" }} />
-      <div style={{ position: "absolute", top: "33%", left: 0, right: 0, textAlign: "center", fontFamily: "var(--f-brand-font)", fontStyle: "var(--f-brand-style)", fontSize: 34, fontWeight: 700, letterSpacing: 1, color: "var(--f-felt-logo)" }}>
+      <div style={{ position: "absolute", top: "33%", left: 0, right: 0, textAlign: "center", fontFamily: "var(--f-brand-font)", fontStyle: "var(--f-brand-style)", fontSize: desktop ? 40 : 34, fontWeight: 700, letterSpacing: 1, color: "var(--f-felt-logo)" }}>
         Felt
       </div>
     </div>
   );
 }
 
-export function OvalTable({ view }: { view: TableView }) {
+export function OvalTable({ view, desktop = false }: { view: TableView; desktop?: boolean }) {
   const heroSeat = view.youSeat ?? 0;
   const opponents = view.seats
     .filter((s) => s.seatNo !== view.youSeat)
@@ -158,25 +164,25 @@ export function OvalTable({ view }: { view: TableView }) {
 
   return (
     <div style={{ flex: 1, position: "relative", zIndex: 2 }}>
-      <Felt />
+      <Felt desktop={desktop} />
       <div style={{ position: "absolute", inset: 0, zIndex: 1 }}>
         {opponents.length === 0 && (
-          <div style={{ position: "absolute", top: "12%", left: 0, right: 0, textAlign: "center", fontSize: 12, color: "var(--f-faint)" }}>
+          <div style={{ position: "absolute", top: desktop ? "18%" : "12%", left: 0, right: 0, textAlign: "center", fontSize: 12, color: "var(--f-faint)" }}>
             No one else here yet — share the table.
           </div>
         )}
         {opponents.map((s, i) => (
-          <div key={s.seatNo} style={{ position: "absolute", ...arcPos(i, opponents.length) }}>
+          <div key={s.seatNo} style={{ position: "absolute", ...arcPos(i, opponents.length, desktop) }}>
             <SeatPod s={s} />
           </div>
         ))}
 
-        <div style={{ position: "absolute", top: "43%", left: "50%", transform: "translate(-50%,-50%)" }}>
+        <div style={{ position: "absolute", top: desktop ? "46%" : "43%", left: "50%", transform: "translate(-50%,-50%)" }}>
           <Board view={view} />
         </div>
 
         {hero && (
-          <div style={{ position: "absolute", bottom: 4, left: "50%", transform: "translateX(-50%)", display: "flex", flexDirection: "column", alignItems: "center", gap: 10 }}>
+          <div style={{ position: "absolute", bottom: desktop ? "6%" : 4, left: "50%", transform: "translateX(-50%)", display: "flex", flexDirection: "column", alignItems: "center", gap: 10 }}>
             <div style={{ display: "flex", gap: 10 }}>
               <PlayingCard card={hero.holeCards?.[0] ?? (hero.hasCards ? "back" : null)} size="lg" tilt={-4} />
               <PlayingCard card={hero.holeCards?.[1] ?? (hero.hasCards ? "back" : null)} size="lg" tilt={4} />
@@ -312,17 +318,20 @@ function RaisePanel({ view, onClose }: { view: TableView; onClose: () => void })
 
 // ---------------- seat picker ----------------
 
-export function SeatPicker({ view }: { view: TableView }) {
+export function SeatPicker({ view, desktop = false }: { view: TableView; desktop?: boolean }) {
   const [buyIn, setBuyIn] = useState(100);
-  const taken = new Set(view.seats.map((s) => s.seatNo));
+  const cx = 50;
+  const cy = desktop ? 46 : 46;
+  const rx = desktop ? 37 : 54;
+  const ry = desktop ? 41 : 48;
   return (
     <div style={{ flex: 1, position: "relative", zIndex: 2, display: "flex", flexDirection: "column" }}>
       <div style={{ flex: 1, position: "relative" }}>
-        <Felt />
+        <Felt desktop={desktop} />
         <div style={{ position: "absolute", inset: 0, zIndex: 1 }}>
           {[0, 1, 2, 3, 4, 5, 6, 7, 8].map((seatNo) => {
             const a = ((90 + seatNo * (360 / 9)) * Math.PI) / 180;
-            const pos: React.CSSProperties = { position: "absolute", left: `${50 + 54 * Math.cos(a)}%`, top: `${46 + 48 * Math.sin(a)}%`, transform: "translate(-50%,-50%)" };
+            const pos: React.CSSProperties = { position: "absolute", left: `${cx + rx * Math.cos(a)}%`, top: `${cy + ry * Math.sin(a)}%`, transform: "translate(-50%,-50%)" };
             const occ = view.seats.find((s) => s.seatNo === seatNo);
             if (occ) return <div key={seatNo} style={pos}><SeatPod s={occ} /></div>;
             return (
