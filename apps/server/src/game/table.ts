@@ -10,6 +10,7 @@ import {
   type LegalActions,
 } from "@felt/engine";
 import type { LegalView, SeatView, TableView } from "@felt/protocol";
+import { SessionLedger, type Settlement } from "./ledger";
 import { cryptoRandomInt } from "./rng";
 
 interface Seat {
@@ -48,6 +49,7 @@ export class Table {
   private byUser = new Map<string, number>();
   private lastPayouts: Record<number, bigint> | null = null;
   private reveal = new Set<number>();
+  private ledger = new SessionLedger();
 
   constructor(id: string, config: TableConfig) {
     this.id = id;
@@ -72,6 +74,7 @@ export class Table {
     if (buyIn <= 0) throw new Error("invalid buy-in");
     this.seats.set(seatNo, { userId, name, seatNo, stack: BigInt(buyIn) });
     this.byUser.set(userId, seatNo);
+    this.ledger.buyIn(userId, BigInt(buyIn));
     if (!this.hostUserId) this.hostUserId = userId; // first to sit hosts (Phase 1)
   }
 
@@ -79,6 +82,8 @@ export class Table {
     const seatNo = this.byUser.get(userId);
     if (seatNo === undefined) return;
     if (this.hand && this.hand.street !== "complete") throw new Error("cannot leave mid-hand");
+    const seat = this.seats.get(seatNo)!;
+    if (seat.stack > 0n) this.ledger.cashOut(userId, seat.stack); // chips leaving the table
     this.seats.delete(seatNo);
     this.byUser.delete(userId);
     if (this.hostUserId === userId) {
@@ -145,6 +150,13 @@ export class Table {
     const seatNo = this.byUser.get(userId);
     if (seatNo === undefined || this.hand.toAct !== seatNo) return null;
     return legalActions(this.hand);
+  }
+
+  /** End-of-session (or on-demand) settle-up: the minimized "who owes whom". */
+  settlement(): Settlement {
+    const remaining: Record<string, bigint> = {};
+    for (const seat of this.seats.values()) remaining[seat.userId] = seat.stack;
+    return this.ledger.settlement(remaining);
   }
 
   /** The ONE redaction gate — never send raw HandState to a client. */

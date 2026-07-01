@@ -1,0 +1,457 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Felt — UI template (current state)</title>
+    <!--
+      Felt — private No-Limit Hold'em PWA. Static HTML mirror of the CURRENT app
+      UI for design iteration.
+
+      IMPORTANT: the app supports web + mobile players AT THE SAME TABLE, concurrently.
+      Same live data, two layouts chosen by viewport:
+        • DESKTOP / WEB  — a wide oval-table layout (seats around a felt).
+        • MOBILE         — a stacked layout (opponents on top, your hand + actions bottom).
+      Please design BOTH. The mobile screens (Name gate, Seat picker, Table, Raise
+      panel) and the desktop table below share one design system.
+
+      All theming lives in :root CSS variables — restyle those first. Class names are
+      semantic (.felt-*, .desk-*, .seat-pod, .card, .dock, .btn-*). Cards are pure CSS.
+    -->
+    <style>
+      :root {
+        /* ---- palette ---- */
+        --bg: #000000;
+        --panel: #0d0d0d;
+        --ink: #f2f2f2;
+        --muted: #9a9a9a;
+        --faint: #6a6a6a;
+        --gold: #d4af37;
+        --teal: #2dd4bf;
+        --red: #e23636;
+        --danger: #e2726b;
+        --pill-bg: #141414;
+        --pill-border: #262626;
+        --card-face: #ffffff;
+        --card-ink: #111111;
+
+        /* ---- shape / type ---- */
+        --radius-pill: 14px;
+        --radius-card: 11px;
+        --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        --mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
+
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: #17171a;
+        color: var(--ink);
+        font-family: var(--font);
+        -webkit-font-smoothing: antialiased;
+        padding: 32px 20px 64px;
+      }
+
+      .board-header { max-width: 1200px; margin: 0 auto 28px; }
+      .board-header h1 { font-size: 22px; font-weight: 800; margin: 0 0 4px; }
+      .board-header p { color: var(--muted); font-size: 13px; margin: 0; }
+
+      /* layout board of device frames */
+      .frames {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 40px 28px;
+        align-items: flex-start;
+        justify-content: center;
+        max-width: 1200px;
+        margin: 0 auto;
+      }
+      .frame { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+      .frame > .label { font-size: 12px; color: var(--muted); letter-spacing: 0.3px; }
+
+      /* the phone screen — the actual Felt app surface */
+      .screen {
+        width: 380px;
+        min-height: 720px;
+        background: var(--bg);
+        border-radius: 30px;
+        border: 1px solid #2a2a2e;
+        overflow: hidden;
+        display: flex;
+        flex-direction: column;
+        position: relative;
+      }
+
+      /* ---------- top bar ---------- */
+      .felt-topbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 18px 20px 6px;
+      }
+      .felt-brand { display: flex; align-items: baseline; gap: 10px; }
+      .felt-brand .name { font-size: 22px; font-weight: 800; letter-spacing: -0.5px; }
+      .felt-brand .table-id { font-size: 12px; color: var(--faint); }
+      .felt-status { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted); }
+      .status-dot { width: 8px; height: 8px; border-radius: 999px; background: var(--teal); }
+
+      /* ---------- cards ---------- */
+      .card {
+        background: var(--card-face);
+        border-radius: var(--radius-card);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        flex: 0 0 auto;
+      }
+      .card .rank { font-weight: 800; line-height: 1; color: var(--card-ink); }
+      .card .suit { line-height: 1; margin-top: 2px; color: var(--card-ink); }
+      .card.red .rank, .card.red .suit { color: var(--red); }
+
+      .card.sm { width: 30px; height: 42px; }
+      .card.sm .rank { font-size: 15px; } .card.sm .suit { font-size: 9px; }
+      .card.md { width: 42px; height: 60px; }
+      .card.md .rank { font-size: 21px; } .card.md .suit { font-size: 12px; }
+      .card.lg { width: 60px; height: 84px; }
+      .card.lg .rank { font-size: 30px; } .card.lg .suit { font-size: 17px; }
+
+      .card.back {
+        background: repeating-linear-gradient(-45deg, #1b1b1f 0 5px, #242430 5px 10px);
+        border: 1px solid #2c2c34;
+      }
+      .card.slot { background: #0c0c0c; border: 1px dashed #242424; }
+
+      /* ---------- opponents strip ---------- */
+      .opponents {
+        display: flex;
+        gap: 12px;
+        overflow-x: auto;
+        padding: 16px 16px 0;
+        justify-content: center;
+      }
+      .seat-pod { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 62px; }
+      .seat-pod.folded { opacity: 0.4; }
+      .pod-cards { position: relative; display: flex; gap: 3px; }
+      .pod-dealer {
+        position: absolute; right: -8px; bottom: -6px;
+        width: 16px; height: 16px; border-radius: 999px;
+        background: #fff; color: #000; font-size: 9px; font-weight: 800;
+        display: flex; align-items: center; justify-content: center;
+      }
+      .pod-name { font-size: 11px; font-weight: 600; max-width: 70px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .pod-name.acting { color: var(--gold); }
+      .pod-stack { font-size: 11px; color: #cfcfcf; border: 1px solid rgba(255,255,255,.12); border-radius: 999px; padding: 1px 8px; }
+      .pod-stack.acting { border-color: var(--gold); }
+      .pod-bet { font-size: 10px; font-weight: 700; color: #0a0a0a; background: var(--gold); border-radius: 999px; padding: 1px 6px; }
+
+      /* ---------- board + pot ---------- */
+      .board { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 18px 0; }
+      .board-cards { display: flex; gap: 7px; }
+      .pot { font-size: 13px; color: var(--muted); font-weight: 600; }
+      .pot b { color: var(--ink); font-weight: 700; }
+
+      /* ---------- hero ---------- */
+      .hero { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 8px; padding-bottom: 6px; }
+      .hero-cards { display: flex; gap: 8px; }
+      .hero-info { display: flex; align-items: center; gap: 8px; background: #111; border: 1px solid var(--gold); border-radius: 999px; padding: 4px 12px; }
+      .hero-info .nm { font-size: 12px; font-weight: 600; }
+      .hero-info .st { font-size: 12px; font-weight: 700; color: var(--gold); }
+      .watching { font-size: 13px; color: var(--faint); padding-bottom: 12px; }
+
+      /* ---------- dock (bottom action area) ---------- */
+      .dock { padding: 14px 16px 22px; background: linear-gradient(to top, #000 70%, transparent); }
+      .btn-row { display: flex; gap: 10px; }
+      .btn {
+        flex: 1; padding: 15px 0; border-radius: var(--radius-pill);
+        background: var(--pill-bg); border: 1px solid var(--pill-border);
+        color: var(--ink); font-size: 15px; font-weight: 600; cursor: pointer;
+        text-align: center;
+      }
+      .btn-primary { background: var(--gold); color: #0a0a0a; border-color: var(--gold); }
+      .btn-block { width: 100%; }
+
+      /* ---------- raise panel ---------- */
+      .raise-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+      .raise-back { background: none; border: none; color: var(--muted); font-size: 13px; cursor: pointer; }
+      .raise-amt { font-size: 20px; font-weight: 800; color: var(--gold); }
+      .raise-slider { width: 100%; accent-color: var(--gold); }
+      .quick-row { display: flex; gap: 6px; margin-top: 10px; }
+      .chip { flex: 1; padding: 8px 0; border-radius: 8px; background: transparent; border: 1px solid var(--pill-border); color: var(--ink); font-size: 12px; font-weight: 600; cursor: pointer; }
+
+      /* ---------- seat picker ---------- */
+      .picker-title { font-size: 14px; color: #cfcfcf; margin-bottom: 10px; }
+      .picker-buyin { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; }
+      .picker-buyin span { font-size: 13px; color: var(--faint); }
+      .picker-buyin input { width: 90px; background: var(--panel); border: 1px solid var(--pill-border); border-radius: 10px; color: #fff; padding: 8px 10px; font-size: 14px; }
+      .seat-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+      .seat-grid .btn { padding: 12px 0; font-size: 15px; }
+
+      /* ---------- name gate ---------- */
+      .namegate { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; padding: 24px; }
+      .namegate .logo { font-size: 40px; font-weight: 800; letter-spacing: -1px; }
+      .namegate .tag { font-size: 14px; color: var(--muted); text-align: center; }
+      .namegate input { width: 100%; max-width: 300px; background: var(--panel); border: 1px solid var(--pill-border); border-radius: var(--radius-pill); color: #fff; padding: 16px; font-size: 16px; text-align: center; }
+      .namegate .btn { max-width: 300px; }
+
+      /* ========================================================================
+         DESKTOP / WEB VIEW — wide oval-table layout (same components, arranged
+         around a felt). Rendered when the viewport is wide; mobile uses the
+         stacked screens above. Both connect to the SAME live table.
+         ===================================================================== */
+      .desk-frame { width: 100%; max-width: 1080px; margin: 0 auto 48px; display: flex; flex-direction: column; align-items: center; gap: 12px; }
+      .desk-screen { width: 100%; height: 660px; background: var(--bg); border-radius: 22px; border: 1px solid #2a2a2e; position: relative; overflow: hidden; }
+      .desk-topbar { position: absolute; top: 0; left: 0; right: 0; display: flex; align-items: center; justify-content: space-between; padding: 18px 24px; z-index: 3; }
+
+      .desk-table { position: absolute; top: 100px; left: 100px; right: 100px; bottom: 156px; }
+      .desk-felt { position: absolute; inset: 0; border-radius: 50%; background: #0b1310; border: 2px solid rgba(212, 175, 55, 0.22); }
+      .desk-felt::after { content: ""; position: absolute; inset: 16px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, 0.05); }
+
+      .desk-seat { position: absolute; }
+      .ds-tl { top: -9%; left: 13%; }
+      .ds-tc { top: -13%; left: 50%; transform: translateX(-50%); }
+      .ds-tr { top: -9%; right: 13%; }
+      .ds-mr { top: 40%; right: -3%; }
+      .ds-ml { top: 40%; left: -3%; }
+      .ds-hero { bottom: -17%; left: 50%; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 8px; }
+
+      .desk-center { position: absolute; top: 44%; left: 50%; transform: translate(-50%, -50%); display: flex; flex-direction: column; align-items: center; gap: 12px; }
+      .desk-dock { position: absolute; bottom: 30px; left: 50%; transform: translateX(-50%); display: flex; gap: 12px; z-index: 3; }
+      .desk-dock .btn { width: 150px; flex: none; }
+    </style>
+  </head>
+  <body>
+    <div class="board-header">
+      <h1>Felt — UI template <span style="color:var(--muted);font-weight:500">(current state)</span></h1>
+      <p>Static mirror of the live app — <b>desktop table + mobile screens</b>, both live at the same game concurrently. Restyle via the CSS variables in <code>:root</code>; components use semantic class names.</p>
+    </div>
+
+    <!-- ============ DESKTOP / WEB VIEW (wide oval table) ============ -->
+    <div class="desk-frame">
+      <div class="label">Desktop / web view — same table, concurrent with mobile players</div>
+      <div class="desk-screen">
+        <div class="desk-topbar">
+          <div class="felt-brand"><span class="name">Felt</span><span class="table-id">#main</span></div>
+          <div class="felt-status"><span class="status-dot"></span>online</div>
+        </div>
+
+        <div class="desk-table">
+          <div class="desk-felt"></div>
+
+          <!-- opponents around the felt -->
+          <div class="desk-seat ds-tl">
+            <div class="seat-pod">
+              <div class="pod-cards"><div class="card back sm"></div><div class="card back sm"></div><span class="pod-dealer">D</span></div>
+              <div class="pod-name">Robby</div><div class="pod-stack">1,980</div><div class="pod-bet">120</div>
+            </div>
+          </div>
+          <div class="desk-seat ds-tc">
+            <div class="seat-pod">
+              <div class="pod-cards"><div class="card back sm"></div><div class="card back sm"></div></div>
+              <div class="pod-name">Dana</div><div class="pod-stack">3,120</div>
+            </div>
+          </div>
+          <div class="desk-seat ds-tr">
+            <div class="seat-pod folded">
+              <div class="pod-cards"><div class="card back sm"></div><div class="card back sm"></div></div>
+              <div class="pod-name">Kai</div><div class="pod-stack">640</div>
+            </div>
+          </div>
+          <div class="desk-seat ds-mr">
+            <div class="seat-pod">
+              <div class="pod-cards"><div class="card back sm"></div><div class="card back sm"></div></div>
+              <div class="pod-name">Mia</div><div class="pod-stack">2,050</div>
+            </div>
+          </div>
+          <div class="desk-seat ds-ml">
+            <div class="seat-pod">
+              <div class="pod-cards"><div class="card back sm"></div><div class="card back sm"></div></div>
+              <div class="pod-name acting">Leo</div><div class="pod-stack acting">880</div><div class="pod-bet">240</div>
+            </div>
+          </div>
+
+          <!-- community + pot -->
+          <div class="desk-center">
+            <div class="board-cards">
+              <div class="card md"><div class="rank">J</div><div class="suit">♣</div></div>
+              <div class="card md red"><div class="rank">8</div><div class="suit">♦</div></div>
+              <div class="card md"><div class="rank">Q</div><div class="suit">♠</div></div>
+              <div class="card slot md"></div><div class="card slot md"></div>
+            </div>
+            <div class="pot">POT · <b>420</b></div>
+          </div>
+
+          <!-- hero (you) at the bottom of the table -->
+          <div class="desk-seat ds-hero">
+            <div class="hero-cards">
+              <div class="card lg"><div class="rank">A</div><div class="suit">♠</div></div>
+              <div class="card lg"><div class="rank">8</div><div class="suit">♣</div></div>
+            </div>
+            <div class="hero-info"><span class="nm">Chris</span><span class="st">2,340</span></div>
+          </div>
+        </div>
+
+        <div class="desk-dock">
+          <button class="btn">Fold</button>
+          <button class="btn">Check</button>
+          <button class="btn btn-primary">Bet</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="frames">
+      <!-- ============ 1. NAME GATE ============ -->
+      <div class="frame">
+        <div class="label">Name gate</div>
+        <div class="screen">
+          <div class="namegate">
+            <div class="logo">Felt</div>
+            <div class="tag">Private No-Limit Hold'em with friends.</div>
+            <input value="Chris" readonly />
+            <button class="btn btn-primary btn-block">Sit down →</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ============ 2. SEAT PICKER ============ -->
+      <div class="frame">
+        <div class="label">Seat picker (watching)</div>
+        <div class="screen">
+          <div class="felt-topbar">
+            <div class="felt-brand"><span class="name">Felt</span><span class="table-id">#main</span></div>
+            <div class="felt-status"><span class="status-dot"></span>online</div>
+          </div>
+          <div class="opponents">
+            <div class="seat-pod">
+              <div class="pod-cards"><div class="card back sm"></div><div class="card back sm"></div><span class="pod-dealer">D</span></div>
+              <div class="pod-name">Robby</div><div class="pod-stack">100</div>
+            </div>
+          </div>
+          <div class="board">
+            <div class="board-cards">
+              <div class="card slot md"></div><div class="card slot md"></div><div class="card slot md"></div>
+              <div class="card slot md"></div><div class="card slot md"></div>
+            </div>
+            <div class="pot">POT · <b>0</b></div>
+          </div>
+          <div class="hero"><div class="watching">You're watching. Take a seat to play.</div></div>
+          <div class="dock">
+            <div class="picker-title">Take a seat</div>
+            <div class="picker-buyin"><span>Buy-in</span><input value="100" readonly /></div>
+            <div class="seat-grid">
+              <button class="btn">Seat 1</button><button class="btn">Seat 3</button><button class="btn">Seat 4</button>
+              <button class="btn">Seat 5</button><button class="btn">Seat 6</button><button class="btn">Seat 7</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ============ 3. TABLE — mid-hand, hero to act ============ -->
+      <div class="frame">
+        <div class="label">Table — flop, your turn</div>
+        <div class="screen">
+          <div class="felt-topbar">
+            <div class="felt-brand"><span class="name">Felt</span><span class="table-id">#main</span></div>
+            <div class="felt-status"><span class="status-dot"></span>online</div>
+          </div>
+
+          <div class="opponents">
+            <div class="seat-pod">
+              <div class="pod-cards"><div class="card back sm"></div><div class="card back sm"></div><span class="pod-dealer">D</span></div>
+              <div class="pod-name">Robby</div><div class="pod-stack">1,980</div><div class="pod-bet">120</div>
+            </div>
+            <div class="seat-pod">
+              <div class="pod-cards"><div class="card back sm"></div><div class="card back sm"></div></div>
+              <div class="pod-name">Dana</div><div class="pod-stack">3,120</div>
+            </div>
+            <div class="seat-pod folded">
+              <div class="pod-cards"><div class="card back sm"></div><div class="card back sm"></div></div>
+              <div class="pod-name">Kai</div><div class="pod-stack">640</div>
+            </div>
+          </div>
+
+          <div class="board">
+            <div class="board-cards">
+              <div class="card md"><div class="rank">J</div><div class="suit">♣</div></div>
+              <div class="card md red"><div class="rank">8</div><div class="suit">♦</div></div>
+              <div class="card md"><div class="rank">Q</div><div class="suit">♠</div></div>
+              <div class="card slot md"></div><div class="card slot md"></div>
+            </div>
+            <div class="pot">POT · <b>420</b></div>
+          </div>
+
+          <div class="hero">
+            <div class="hero-cards">
+              <div class="card lg"><div class="rank">A</div><div class="suit">♠</div></div>
+              <div class="card lg"><div class="rank">8</div><div class="suit">♣</div></div>
+            </div>
+            <div class="hero-info"><span class="nm">Chris</span><span class="st">2,340</span></div>
+          </div>
+
+          <div class="dock">
+            <div class="btn-row">
+              <button class="btn">Fold</button>
+              <button class="btn">Check</button>
+              <button class="btn btn-primary">Bet</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ============ 4. RAISE PANEL ============ -->
+      <div class="frame">
+        <div class="label">Raise panel (bet sizing)</div>
+        <div class="screen">
+          <div class="felt-topbar">
+            <div class="felt-brand"><span class="name">Felt</span><span class="table-id">#main</span></div>
+            <div class="felt-status"><span class="status-dot"></span>online</div>
+          </div>
+
+          <div class="opponents">
+            <div class="seat-pod">
+              <div class="pod-cards"><div class="card back sm"></div><div class="card back sm"></div><span class="pod-dealer">D</span></div>
+              <div class="pod-name acting">Robby</div><div class="pod-stack acting">1,980</div><div class="pod-bet">120</div>
+            </div>
+            <div class="seat-pod">
+              <div class="pod-cards"><div class="card back sm"></div><div class="card back sm"></div></div>
+              <div class="pod-name">Dana</div><div class="pod-stack">3,120</div>
+            </div>
+          </div>
+
+          <div class="board">
+            <div class="board-cards">
+              <div class="card md"><div class="rank">J</div><div class="suit">♣</div></div>
+              <div class="card md red"><div class="rank">8</div><div class="suit">♦</div></div>
+              <div class="card md"><div class="rank">Q</div><div class="suit">♠</div></div>
+              <div class="card slot md"></div><div class="card slot md"></div>
+            </div>
+            <div class="pot">POT · <b>420</b></div>
+          </div>
+
+          <div class="hero">
+            <div class="hero-cards">
+              <div class="card lg"><div class="rank">A</div><div class="suit">♠</div></div>
+              <div class="card lg"><div class="rank">8</div><div class="suit">♣</div></div>
+            </div>
+            <div class="hero-info"><span class="nm">Chris</span><span class="st">2,340</span></div>
+          </div>
+
+          <div class="dock">
+            <div class="raise-head">
+              <button class="raise-back">← back</button>
+              <div class="raise-amt">240</div>
+            </div>
+            <input class="raise-slider" type="range" min="240" max="2340" value="240" readonly />
+            <div class="quick-row">
+              <button class="chip">Min</button><button class="chip">½ Pot</button>
+              <button class="chip">Pot</button><button class="chip">All-in</button>
+            </div>
+            <div style="margin-top:12px">
+              <button class="btn btn-primary btn-block">Raise to 240</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </body>
+</html>

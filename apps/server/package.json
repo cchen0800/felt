@@ -27,6 +27,7 @@
     "@types/pg": "^8.11.10",
     "@types/ws": "^8.5.13",
     "drizzle-kit": "^0.28.1",
+    "fast-check": "^3.23.1",
     "tsx": "^4.19.2",
     "typescript": "^5.6.3",
     "vitest": "^2.1.5"

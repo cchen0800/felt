@@ -90,3 +90,33 @@ describe("full hand settles chips back to seats + reveals at showdown", () => {
     expect(t.handNo).toBe(2);
   });
 });
+
+describe("settlement after a hand", () => {
+  it("nets each player against their buy-in and minimizes transfers", () => {
+    const deck = deckWith([
+      "2c", "3h", "As", "7d", "8c", "Ks",
+      "4d", "Qs", "Js", "Ts", "5c", "2d", "6c", "9h",
+    ]);
+    const t = new Table("t1", cfg);
+    t.sit("u0", "Alice", 0, 100);
+    t.sit("u1", "Bob", 1, 100);
+    t.sit("u2", "Cara", 2, 100);
+    t.startHand("u0", deck);
+
+    t.act("u0", { kind: "call" });
+    t.act("u1", { kind: "call" });
+    t.act("u2", { kind: "check" });
+    for (let street = 0; street < 3; street++) {
+      t.act("u1", { kind: "check" });
+      t.act("u2", { kind: "check" });
+      t.act("u0", { kind: "check" });
+    }
+    // Alice won the 6 pot (started 100 each): Alice 104, Bob 98, Cara 98.
+    const s = t.settlement();
+    expect(s.balanced).toBe(true);
+    expect(s.net).toEqual({ u0: 4n, u1: -2n, u2: -2n });
+    const toAlice = s.transfers.filter((x) => x.to === "u0").reduce((a, x) => a + x.amount, 0n);
+    expect(toAlice).toBe(4n);
+    expect(s.transfers.length).toBeLessThanOrEqual(2);
+  });
+});
