@@ -16,6 +16,7 @@
     "@felt/protocol": "workspace:*",
     "@fastify/cookie": "^11.0.2",
     "@fastify/cors": "^10.0.1",
+    "@fastify/static": "^8.0.3",
     "@fastify/websocket": "^11.0.1",
     "dotenv": "^16.4.5",
     "drizzle-orm": "^0.36.1",
