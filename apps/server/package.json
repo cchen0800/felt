@@ -14,6 +14,7 @@
   "dependencies": {
     "@felt/engine": "workspace:*",
     "@felt/protocol": "workspace:*",
+    "@fastify/cookie": "^11.0.2",
     "@fastify/cors": "^10.0.1",
     "@fastify/websocket": "^11.0.1",
     "dotenv": "^16.4.5",
