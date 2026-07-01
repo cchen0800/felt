@@ -16,6 +16,6 @@ describe("chips (money is integers, never floats)", () => {
 
 describe("engine stamp", () => {
   it("exposes a version", () => {
-    expect(ENGINE_VERSION).toContain("phase0");
+    expect(ENGINE_VERSION).toContain("phase");
   });
 });

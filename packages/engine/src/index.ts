@@ -25,7 +25,11 @@ export function chips(n: number | bigint): Chips {
   return v as Chips;
 }
 
-/** A 52-card deck is represented as 0..51; suit = card >> 2, rank = card & 3-ish (Phase 1). */
 export const DECK_SIZE = 52;
 
-export const ENGINE_VERSION = "0.0.0-phase0";
+export const ENGINE_VERSION = "0.1.0-phase1";
+
+export * from "./card";
+export * from "./shuffle";
+export * from "./evaluate";
+export * from "./pots";
