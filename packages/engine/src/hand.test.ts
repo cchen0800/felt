@@ -1,0 +1,159 @@
+import { describe, it, expect } from "vitest";
+import { FULL_DECK, type Card } from "./card";
+import {
+  createHand,
+  applyAction,
+  legalActions,
+  stackOf,
+  potSize,
+  type HandState,
+} from "./hand";
+
+/** Build a 52-card deck whose first cards are exactly `prefix`, rest arbitrary. */
+function deckWith(prefix: string[]): Card[] {
+  const p = prefix as Card[];
+  const rest = FULL_DECK.filter((c) => !p.includes(c));
+  return [...p, ...rest];
+}
+
+// Deal order (starts at SB = first seat left of button), two passes:
+//   pass0: sb, next, ...   pass1: sb, next, ...
+// then burn+flop(3), burn+turn(1), burn+river(1).
+
+describe("blinds & uncontested win", () => {
+  it("3-handed fold-around gives the BB the blinds", () => {
+    // seats 0(btn),1(SB),2(BB), stacks 100, blinds 1/2
+    let s = createHand({ smallBlind: 1, bigBlind: 2 }, [
+      { seat: 0, stack: 100 },
+      { seat: 1, stack: 100 },
+      { seat: 2, stack: 100 },
+    ], 0, deckWith([]));
+
+    expect(s.toAct).toBe(0); // UTG = button in 3-handed
+    s = applyAction(s, { kind: "fold" }); // seat 0 folds
+    expect(s.toAct).toBe(1);
+    s = applyAction(s, { kind: "fold" }); // SB folds -> BB wins uncontested
+
+    expect(s.street).toBe("complete");
+    expect(stackOf(s, 2)).toBe(101n); // BB: 100 - 2 posted + 3 pot = 101 (won SB's 1)
+    expect(stackOf(s, 1)).toBe(99n); // SB lost 1
+    expect(stackOf(s, 0)).toBe(100n); // button untouched
+    expect(s.payouts[2]).toBe(3n);
+  });
+});
+
+describe("heads-up ordering", () => {
+  it("button posts SB and acts first preflop", () => {
+    let s = createHand({ smallBlind: 1, bigBlind: 2 }, [
+      { seat: 0, stack: 100 },
+      { seat: 1, stack: 100 },
+    ], 0, deckWith([]));
+    expect(s.toAct).toBe(0); // button/SB acts first preflop
+    const la = legalActions(s)!;
+    expect(la.callAmount).toBe(1n); // SB owes 1 to match BB
+  });
+});
+
+describe("full hand to showdown (rigged deck)", () => {
+  it("awards the whole pot to the best hand, checked down", () => {
+    // holes: seat1=[deck0,deck3], seat2=[deck1,deck4], seat0=[deck2,deck5]
+    // board: burn d6, flop d7 d8 d9, burn d10, turn d11, burn d12, river d13
+    const deck = deckWith([
+      "2c", "3h", "As", "7d", "8c", "Ks", // holes: s1=2c7d, s2=3h8c, s0=AsKs
+      "4d", "Qs", "Js", "Ts", "5c", "2d", "6c", "9h", // burn/flop/burn/turn/burn/river
+    ]);
+    // Board = Qs Js Ts 2d 9h ; seat0 = As Ks -> Royal flush in spades.
+    let s = createHand({ smallBlind: 1, bigBlind: 2 }, [
+      { seat: 0, stack: 100 },
+      { seat: 1, stack: 100 },
+      { seat: 2, stack: 100 },
+    ], 0, deck);
+
+    s = applyAction(s, { kind: "call" }); // seat0 calls 2
+    s = applyAction(s, { kind: "call" }); // seat1(SB) completes
+    s = applyAction(s, { kind: "check" }); // seat2(BB) option
+    expect(s.street).toBe("flop");
+    expect(potSize(s)).toBe(6n);
+
+    // check down every street (postflop order: seat1, seat2, seat0)
+    for (const _ of ["flop", "turn", "river"]) {
+      s = applyAction(s, { kind: "check" });
+      s = applyAction(s, { kind: "check" });
+      s = applyAction(s, { kind: "check" });
+    }
+
+    expect(s.street).toBe("complete");
+    expect(s.board.join(" ")).toBe("Qs Js Ts 2d 9h");
+    expect(stackOf(s, 0)).toBe(104n); // 98 behind + 6 pot
+    expect(stackOf(s, 1)).toBe(98n);
+    expect(stackOf(s, 2)).toBe(98n);
+    expect(s.payouts[0]).toBe(6n);
+    // chips conserved
+    expect(stackOf(s, 0) + stackOf(s, 1) + stackOf(s, 2)).toBe(300n);
+  });
+});
+
+describe("all-in side pot (rigged deck)", () => {
+  it("short stack wins main, another wins the side pot", () => {
+    // seat1 short (20). holes: s1=Ah Ad, s2=Qh Qd, s0=Kh Kd
+    const deck = deckWith([
+      "Ah", "Qh", "Kh", "Ad", "Qd", "Kd", // holes
+      "3c", "2c", "5d", "7s", "4c", "9h", "6c", "Jc", // burn/flop/burn/turn/burn/river
+    ]);
+    // Board = 2c 5d 7s 9h Jc ; pairs hold: s1 AA (main), s0 KK (side), s2 QQ.
+    let s = createHand({ smallBlind: 1, bigBlind: 2 }, [
+      { seat: 0, stack: 100 },
+      { seat: 1, stack: 20 },
+      { seat: 2, stack: 100 },
+    ], 0, deck);
+
+    s = applyAction(s, { kind: "raise", to: 40 }); // seat0 raises to 40
+    s = applyAction(s, { kind: "call" }); // seat1 all-in for 20
+    s = applyAction(s, { kind: "call" }); // seat2 calls 40
+
+    // preflop done; seat1 all-in -> seats 0 & 2 check down flop/turn/river
+    for (const _ of ["flop", "turn", "river"]) {
+      s = applyAction(s, { kind: "check" }); // seat2 (first left of button among live)
+      s = applyAction(s, { kind: "check" }); // seat0
+    }
+
+    expect(s.street).toBe("complete");
+    // main pot 60 -> seat1 (AA); side pot 40 -> seat0 (KK)
+    expect(stackOf(s, 1)).toBe(60n); // 0 behind + 60
+    expect(stackOf(s, 0)).toBe(100n); // 60 behind + 40 side
+    expect(stackOf(s, 2)).toBe(60n); // 60 behind + 0
+    expect(stackOf(s, 0) + stackOf(s, 1) + stackOf(s, 2)).toBe(220n);
+  });
+});
+
+describe("short all-in does NOT reopen betting (audit C1/C2/C3)", () => {
+  it("a player who already raised cannot re-raise a short all-in, but can call", () => {
+    // seats 0(btn,200),1(SB,200),2(BB,28). blinds 1/2.
+    let s: HandState = createHand({ smallBlind: 1, bigBlind: 2 }, [
+      { seat: 0, stack: 200 },
+      { seat: 1, stack: 200 },
+      { seat: 2, stack: 28 },
+    ], 0, deckWith([]));
+
+    s = applyAction(s, { kind: "raise", to: 6 }); // seat0 full raise (min-raise now 4)
+    s = applyAction(s, { kind: "raise", to: 20 }); // seat1 full raise (min-raise now 14)
+    // seat2 can only shove 28 (< min-raise-to of 34) => short all-in
+    const la2 = legalActions(s)!;
+    expect(la2.seat).toBe(2);
+    expect(la2.maxRaiseTo).toBe(28n);
+    s = applyAction(s, { kind: "raise", to: 28 }); // short all-in
+
+    // seat0 has NOT acted since seat1's full raise -> may re-raise
+    const la0 = legalActions(s)!;
+    expect(la0.seat).toBe(0);
+    expect(la0.canRaise).toBe(true);
+    s = applyAction(s, { kind: "call" }); // seat0 just calls to 28
+
+    // seat1 already made the last full raise; the short all-in did NOT reopen them
+    const la1 = legalActions(s)!;
+    expect(la1.seat).toBe(1);
+    expect(la1.canRaise).toBe(false); // <- the whole point
+    expect(la1.canCall).toBe(true);
+    expect(la1.callAmount).toBe(8n); // 28 - 20 already in
+  });
+});

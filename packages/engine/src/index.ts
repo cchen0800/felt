@@ -33,3 +33,4 @@ export * from "./card";
 export * from "./shuffle";
 export * from "./evaluate";
 export * from "./pots";
+export * from "./hand";
