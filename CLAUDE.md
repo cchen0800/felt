@@ -34,8 +34,15 @@ WebSockets ride the same HTTP ingress; app-level ping/pong every 15s stays under
 ~100s idle timeout. Ship with `/ship`.
 
 ## Status
-**Phase 0** — skeleton, realtime pipe (WS echo) proven end-to-end, PWA shell.
-Next: magic-link auth (Resend) + the poker engine built headless & test-first (docs/PLAN.md §12).
+**Live on the Mini** at `felt.leveragedxlabs.com` (behind a Caddy password gate), first cut =
+**Node-only / in-memory** (no Postgres yet). Full engine + table + ledger + timers + magic-link
+auth are built and tested (53 tests). Run by LaunchAgent `com.chris.felt` on :18091; the server
+also serves the built PWA. Redeploy: rsync `~/felt` → `mac-mini:/Users/chris/apps/felt/app/` then
+`launchctl kickstart -k gui/$(id -u)/com.chris.felt` (rebuild `@felt/web` first if the web changed).
+
+Next: Postgres persistence + boot recovery, real magic-link email (Resend key), and the reworked
+responsive UI (desktop oval / mobile stacked). Phase 2: antes/straddles, run-it-twice, insurance,
+rebuys, table-config screen.
 
 ## Context graph
 - **Domain:** ventures / side-project · **Tier:** 2

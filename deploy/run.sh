@@ -15,4 +15,8 @@ export SERVER_ORIGIN="https://felt.leveragedxlabs.com"
 # export DATABASE_URL=...       # set once Postgres + persistence are wired
 # export RESEND_API_KEY=...     # set for real login emails (else links go to felt.log)
 
+# Secrets (APP_PASSWORD, SESSION_SECRET, RESEND_API_KEY, ...) live OUTSIDE the
+# repo in this Mini-only file so they're never committed or rsynced over.
+[ -f /Users/chris/apps/felt/felt.env ] && source /Users/chris/apps/felt/felt.env
+
 exec /opt/homebrew/bin/pnpm --filter @felt/server start

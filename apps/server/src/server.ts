@@ -6,6 +6,7 @@ import fastifyStatic from "@fastify/static";
 import websocket from "@fastify/websocket";
 import Fastify from "fastify";
 import { buildAuthService, registerAuthRoutes } from "./auth";
+import { registerGateRoutes } from "./auth/gate";
 import { dbHealthy } from "./db";
 import { env } from "./env";
 import { TableRegistry } from "./game/table";
@@ -32,6 +33,7 @@ async function start() {
     db: await dbHealthy(),
   }));
 
+  registerGateRoutes(app);
   registerAuthRoutes(app, auth);
 
   await app.register(async (f) => {

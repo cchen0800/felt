@@ -10,6 +10,8 @@ interface State {
   name: string;
   tableId: string;
   error: string | null;
+  /** null = still checking the password gate; true/false = gated result. */
+  gated: boolean | null;
   set: (p: Partial<State>) => void;
 }
 
@@ -30,5 +32,6 @@ export const useStore = create<State>((set) => ({
   name: localStorage.getItem("felt.name") ?? "",
   tableId: "main",
   error: null,
+  gated: null,
   set,
 }));

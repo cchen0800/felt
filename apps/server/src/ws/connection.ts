@@ -3,6 +3,7 @@ import type { WebSocket } from "ws";
 import { ClientMsg, type ClientMsg as TClientMsg, type ServerMsg } from "@felt/protocol";
 import type { Action } from "@felt/engine";
 import { SESSION_COOKIE, type AuthService } from "../auth";
+import { GATE_COOKIE, gateEnabled, verifyGate } from "../auth/gate";
 import type { TableRegistry } from "../game/table";
 
 interface Conn {
@@ -73,8 +74,13 @@ export function registerGame(app: FastifyInstance, registry: TableRegistry, auth
           return send(socket, { t: "pong", text: msg.text, serverNow: Date.now() });
 
         case "join": {
+          const cookies = parseCookies(req.headers.cookie);
+          // Shared-password gate: no cookie, no table.
+          if (gateEnabled() && !verifyGate(cookies[GATE_COOKIE])) {
+            return send(socket, { t: "error", code: "LOCKED", msg: "enter the table password" });
+          }
           // Authenticated identity wins; client-supplied is dev-only fallback.
-          const authed = await auth.userForSession(parseCookies(req.headers.cookie)[SESSION_COOKIE]);
+          const authed = await auth.userForSession(cookies[SESSION_COOKIE]);
           conn.userId = authed?.id ?? msg.userId;
           conn.name = authed?.displayName ?? msg.name;
           conn.tableId = msg.tableId;

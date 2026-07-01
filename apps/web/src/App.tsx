@@ -1,15 +1,23 @@
 import { useEffect, useState } from "react";
+import { checkGate, gateLogin } from "./api";
 import { Board, Controls, GOLD, PlayingCard, SeatPicker, SeatPod, TEAL } from "./components";
 import { connect, join } from "./socket";
 import { useStore } from "./store";
 
 export function App() {
-  const { status, view, name } = useStore();
+  const { status, view, name, gated } = useStore();
 
   useEffect(() => {
     connect();
+    checkGate().then((ok) => {
+      useStore.setState({ gated: ok });
+      const nm = useStore.getState().name;
+      if (ok && nm) join(nm); // returning player: straight back to the table
+    });
   }, []);
 
+  if (gated === null) return <Splash>Loading…</Splash>;
+  if (!gated) return <GateScreen />;
   if (!name) return <NameGate />;
 
   return (
@@ -20,6 +28,71 @@ export function App() {
       ) : (
         <Table />
       )}
+    </div>
+  );
+}
+
+function GateScreen() {
+  const [name, setName] = useState(localStorage.getItem("felt.name") ?? "");
+  const [pw, setPw] = useState("");
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const submit = async () => {
+    if (!name.trim() || !pw || busy) return;
+    setBusy(true);
+    setErr("");
+    const ok = await gateLogin(pw);
+    setBusy(false);
+    if (!ok) return setErr("Wrong password");
+    useStore.setState({ gated: true });
+    join(name.trim());
+  };
+
+  const ready = !!name.trim() && !!pw && !busy;
+  const input: React.CSSProperties = {
+    width: "100%",
+    maxWidth: 320,
+    background: "#0d0d0d",
+    border: "1px solid #262626",
+    borderRadius: 14,
+    color: "#fff",
+    padding: "16px",
+    fontSize: 16,
+    textAlign: "center",
+  };
+
+  return (
+    <div style={{ maxWidth: 460, margin: "0 auto", minHeight: "100dvh", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 14, padding: 24 }}>
+      <div style={{ fontSize: 40, fontWeight: 800, letterSpacing: -1 }}>Felt</div>
+      <div style={{ fontSize: 14, color: "#8a8a8a", textAlign: "center", marginBottom: 4 }}>
+        Private No-Limit Hold'em with friends.
+      </div>
+      <input autoFocus value={name} placeholder="Your name" maxLength={24} onChange={(e) => setName(e.target.value)} style={input} />
+      <input
+        type="password"
+        value={pw}
+        placeholder="Table password"
+        onChange={(e) => setPw(e.target.value)}
+        onKeyDown={(e) => e.key === "Enter" && submit()}
+        style={input}
+      />
+      {err && <div style={{ color: "#e2726b", fontSize: 13 }}>{err}</div>}
+      <button
+        disabled={!ready}
+        onClick={submit}
+        style={{ width: "100%", maxWidth: 320, padding: "16px 0", borderRadius: 14, background: ready ? GOLD : "#1a1a1a", color: ready ? "#0a0a0a" : "#555", border: "none", fontSize: 16, fontWeight: 700, cursor: ready ? "pointer" : "default" }}
+      >
+        {busy ? "Checking…" : "Sit down →"}
+      </button>
+    </div>
+  );
+}
+
+function Splash({ children }: { children: React.ReactNode }) {
+  return (
+    <div style={{ minHeight: "100dvh", display: "flex", alignItems: "center", justifyContent: "center", color: "#6a6a6a", fontSize: 14 }}>
+      {children}
     </div>
   );
 }

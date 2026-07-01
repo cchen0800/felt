@@ -3,6 +3,7 @@ import { useStore } from "./store";
 
 let ws: WebSocket | null = null;
 let started = false;
+let pendingName: string | null = null; // set once the user has passed the gate + named themselves
 let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 
 function open() {
@@ -11,8 +12,10 @@ function open() {
 
   ws.onopen = () => {
     useStore.setState({ status: "online" });
-    const { name, tableId, userId } = useStore.getState();
-    if (name) send({ t: "join", tableId, userId, name }); // resume on reconnect
+    if (pendingName) {
+      const { tableId, userId } = useStore.getState();
+      send({ t: "join", tableId, userId, name: pendingName }); // (re)join on connect/reconnect
+    }
   };
   ws.onclose = () => {
     useStore.setState({ status: "offline" });
@@ -40,6 +43,7 @@ export function send(msg: ClientMsg) {
 
 export function join(name: string) {
   const { tableId, userId } = useStore.getState();
+  pendingName = name;
   localStorage.setItem("felt.name", name);
   useStore.setState({ name });
   send({ t: "join", tableId, userId, name });
