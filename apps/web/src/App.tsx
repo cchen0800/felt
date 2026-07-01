@@ -8,11 +8,14 @@ export function App() {
   const { status, view, name, gated } = useStore();
 
   useEffect(() => {
-    connect();
+    // Connect only once gated, so the WS handshake carries the gate cookie.
     checkGate().then((ok) => {
       useStore.setState({ gated: ok });
-      const nm = useStore.getState().name;
-      if (ok && nm) join(nm); // returning player: straight back to the table
+      if (ok) {
+        connect();
+        const nm = useStore.getState().name;
+        if (nm) join(nm); // returning player: straight back to the table
+      }
     });
   }, []);
 
@@ -46,6 +49,7 @@ function GateScreen() {
     setBusy(false);
     if (!ok) return setErr("Wrong password");
     useStore.setState({ gated: true });
+    connect(); // open the WS now that we hold the gate cookie
     join(name.trim());
   };
 
