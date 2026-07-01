@@ -64,6 +64,14 @@ export class SessionLedger {
   private entries: LedgerEntry[] = [];
   private seq = 0;
 
+  /** Rebuild a ledger from persisted entries (boot recovery). */
+  static fromEntries(entries: readonly LedgerEntry[]): SessionLedger {
+    const l = new SessionLedger();
+    l.entries = entries.map((e) => ({ ...e }));
+    l.seq = l.entries.reduce((m, e) => Math.max(m, e.seq + 1), 0);
+    return l;
+  }
+
   private record(userId: string, kind: LedgerKind, chips: bigint): void {
     if (chips <= 0n) throw new Error("ledger amount must be positive");
     this.entries.push({ seq: this.seq++, userId, kind, chips });

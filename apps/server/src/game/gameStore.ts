@@ -1,0 +1,83 @@
+import type { HandEvent } from "@felt/engine";
+import type { LedgerEntry } from "./ledger";
+import type { TableConfig } from "./table";
+
+/**
+ * Storage boundary for game durability (docs/PLAN.md §5 / §7.6), mirroring the
+ * auth store split: an in-memory implementation for dev/tests and a Postgres one
+ * for production, behind one interface. The durable unit is a TABLE SNAPSHOT —
+ * roster + seat stacks + ledger + hand number — which only advances at hand
+ * boundaries, plus an append-only archive of completed hands. In-progress hands
+ * are never written, so recovery = restore the snapshot and drop any live hand.
+ */
+export interface SeatSnapshot {
+  seatNo: number;
+  userId: string;
+  name: string;
+  stack: bigint;
+}
+
+export interface TableSnapshot {
+  id: string;
+  config: TableConfig;
+  hostUserId: string | null;
+  buttonSeat: number | null;
+  handNo: number;
+  seats: SeatSnapshot[];
+  ledger: LedgerEntry[];
+}
+
+export interface HandArchive {
+  tableId: string;
+  handNo: number;
+  buttonSeat: number;
+  board: string[];
+  events: HandEvent[];
+  payouts: Record<string, string>; // seat -> chip amount (string)
+  finalStacks: { seat: number; stack: string }[];
+}
+
+export interface GameStore {
+  /** Upsert the durable checkpoint (roster + stacks + ledger + hand number). */
+  saveTable(snap: TableSnapshot): Promise<void>;
+  /** Append a completed hand to the history (idempotent on tableId+handNo). */
+  appendHand(archive: HandArchive): Promise<void>;
+  /** All persisted table snapshots — used to rehydrate on boot. */
+  loadTables(): Promise<TableSnapshot[]>;
+  /** Completed-hand history for a table, ascending by hand number (audit/tests). */
+  handHistory(tableId: string): Promise<HandArchive[]>;
+}
+
+const cloneSnapshot = (s: TableSnapshot): TableSnapshot => ({
+  ...s,
+  config: { ...s.config },
+  seats: s.seats.map((x) => ({ ...x })),
+  ledger: s.ledger.map((x) => ({ ...x })),
+});
+
+/**
+ * In-memory store — the default in dev/tests. It faithfully round-trips
+ * snapshots (deep-copied so it holds a point-in-time value, never a live
+ * reference), so the same rehydration logic the Postgres path uses is fully
+ * exercised without a database.
+ */
+export class InMemoryGameStore implements GameStore {
+  private tables = new Map<string, TableSnapshot>();
+  private hands = new Map<string, HandArchive[]>();
+
+  async saveTable(snap: TableSnapshot): Promise<void> {
+    this.tables.set(snap.id, cloneSnapshot(snap));
+  }
+  async appendHand(archive: HandArchive): Promise<void> {
+    const list = this.hands.get(archive.tableId) ?? [];
+    if (list.some((h) => h.handNo === archive.handNo)) return; // idempotent
+    list.push({ ...archive });
+    this.hands.set(archive.tableId, list);
+  }
+  async loadTables(): Promise<TableSnapshot[]> {
+    return [...this.tables.values()].map(cloneSnapshot);
+  }
+  async handHistory(tableId: string): Promise<HandArchive[]> {
+    return [...(this.hands.get(tableId) ?? [])].sort((a, b) => a.handNo - b.handNo);
+  }
+}

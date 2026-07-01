@@ -1,11 +1,15 @@
 import { create } from "zustand";
-import type { TableView } from "@felt/protocol";
+import type { LobbyTableView, TableView } from "@felt/protocol";
 
 export type Status = "connecting" | "online" | "offline";
+/** Which screen: the lobby (table list) or a specific table. */
+export type Mode = "lobby" | "table";
 
 interface State {
   status: Status;
+  mode: Mode;
   view: TableView | null;
+  lobby: LobbyTableView[] | null;
   userId: string;
   name: string;
   tableId: string;
@@ -27,10 +31,12 @@ function persistentUserId(): string {
 
 export const useStore = create<State>((set) => ({
   status: "connecting",
+  mode: "lobby",
   view: null,
+  lobby: null,
   userId: persistentUserId(),
   name: localStorage.getItem("felt.name") ?? "",
-  tableId: "main",
+  tableId: "",
   error: null,
   gated: null,
   set,

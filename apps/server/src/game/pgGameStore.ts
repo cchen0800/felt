@@ -1,0 +1,144 @@
+import { asc, eq } from "drizzle-orm";
+import { db, schema } from "../db";
+import { env } from "../env";
+import { InMemoryGameStore, type GameStore, type HandArchive, type TableSnapshot } from "./gameStore";
+import type { TableConfig } from "./table";
+import type { LedgerEntry, LedgerKind } from "./ledger";
+
+/**
+ * Postgres-backed GameStore over the game_tables / table_seats / ledger_entries
+ * / completed_hands tables (db/schema.ts). Same interface as InMemoryGameStore,
+ * so nothing above it changes. A save is one transaction: upsert the table row,
+ * replace its seats, and append any new ledger entries (idempotent by seq).
+ */
+export class PgGameStore implements GameStore {
+  private get d() {
+    return db();
+  }
+
+  async saveTable(snap: TableSnapshot): Promise<void> {
+    await this.d.transaction(async (tx) => {
+      await tx
+        .insert(schema.gameTables)
+        .values({
+          id: snap.id,
+          config: snap.config,
+          hostUserId: snap.hostUserId,
+          buttonSeat: snap.buttonSeat,
+          handNo: snap.handNo,
+          updatedAt: new Date(),
+        })
+        .onConflictDoUpdate({
+          target: schema.gameTables.id,
+          set: {
+            config: snap.config,
+            hostUserId: snap.hostUserId,
+            buttonSeat: snap.buttonSeat,
+            handNo: snap.handNo,
+            updatedAt: new Date(),
+          },
+        });
+
+      // The roster is small (≤ maxSeats) and only changes between hands, so a
+      // wholesale replace is simplest and correct.
+      await tx.delete(schema.tableSeats).where(eq(schema.tableSeats.tableId, snap.id));
+      if (snap.seats.length)
+        await tx.insert(schema.tableSeats).values(
+          snap.seats.map((s) => ({
+            tableId: snap.id,
+            seatNo: s.seatNo,
+            userId: s.userId,
+            name: s.name,
+            stack: s.stack,
+          })),
+        );
+
+      // The ledger is append-only; keep entries we already have.
+      if (snap.ledger.length)
+        await tx
+          .insert(schema.ledgerEntries)
+          .values(
+            snap.ledger.map((e) => ({
+              tableId: snap.id,
+              seq: e.seq,
+              userId: e.userId,
+              kind: e.kind,
+              chips: e.chips,
+            })),
+          )
+          .onConflictDoNothing();
+    });
+  }
+
+  async appendHand(a: HandArchive): Promise<void> {
+    await this.d
+      .insert(schema.completedHands)
+      .values({
+        tableId: a.tableId,
+        handNo: a.handNo,
+        buttonSeat: a.buttonSeat,
+        board: a.board,
+        events: a.events,
+        payouts: a.payouts,
+        finalStacks: a.finalStacks,
+      })
+      .onConflictDoNothing();
+  }
+
+  async loadTables(): Promise<TableSnapshot[]> {
+    const rows = await this.d.select().from(schema.gameTables);
+    const out: TableSnapshot[] = [];
+    for (const t of rows) {
+      const seats = await this.d
+        .select()
+        .from(schema.tableSeats)
+        .where(eq(schema.tableSeats.tableId, t.id))
+        .orderBy(asc(schema.tableSeats.seatNo));
+      const ledger = await this.d
+        .select()
+        .from(schema.ledgerEntries)
+        .where(eq(schema.ledgerEntries.tableId, t.id))
+        .orderBy(asc(schema.ledgerEntries.seq));
+      out.push({
+        id: t.id,
+        config: t.config as TableConfig,
+        hostUserId: t.hostUserId,
+        buttonSeat: t.buttonSeat,
+        handNo: t.handNo,
+        seats: seats.map((s) => ({ seatNo: s.seatNo, userId: s.userId, name: s.name, stack: s.stack })),
+        ledger: ledger.map<LedgerEntry>((e) => ({
+          seq: e.seq,
+          userId: e.userId,
+          kind: e.kind as LedgerKind,
+          chips: e.chips,
+        })),
+      });
+    }
+    return out;
+  }
+
+  async handHistory(tableId: string): Promise<HandArchive[]> {
+    const rows = await this.d
+      .select()
+      .from(schema.completedHands)
+      .where(eq(schema.completedHands.tableId, tableId))
+      .orderBy(asc(schema.completedHands.handNo));
+    return rows.map((r) => ({
+      tableId: r.tableId,
+      handNo: r.handNo,
+      buttonSeat: r.buttonSeat,
+      board: r.board as string[],
+      events: r.events as HandArchive["events"],
+      payouts: r.payouts as Record<string, string>,
+      finalStacks: r.finalStacks as { seat: number; stack: string }[],
+    }));
+  }
+}
+
+/**
+ * Pick the store from env: Postgres when a DATABASE_URL is set (prod), in-memory
+ * otherwise (dev/tests) — the same rule as buildAuthService.
+ */
+export function buildGameStore(): GameStore {
+  return env.DATABASE_URL ? new PgGameStore() : new InMemoryGameStore();
+}

@@ -32,13 +32,22 @@ function parseCookies(header?: string): Record<string, string> {
  */
 export function registerGame(app: FastifyInstance, registry: TableRegistry, auth: AuthService): void {
   const tableSockets = new Map<string, Set<Conn>>();
+  const lobbySockets = new Set<Conn>();
   const send = (sock: WebSocket, m: ServerMsg) => sock.send(JSON.stringify(m));
 
   const broadcast = (tableId: string) => {
     const table = registry.get(tableId);
     const conns = tableSockets.get(tableId);
-    if (!table || !conns) return;
-    for (const c of conns) if (c.userId) send(c.socket, { t: "table", view: table.viewFor(c.userId) });
+    // A table's own state changed — refresh its players AND the lobby watchers
+    // (seated counts / phase are visible in the lobby list).
+    if (table && conns) for (const c of conns) if (c.userId) send(c.socket, { t: "table", view: table.viewFor(c.userId) });
+    broadcastLobby();
+  };
+
+  const broadcastLobby = () => {
+    if (lobbySockets.size === 0) return;
+    const tables = registry.list().map((t) => t.lobbyView());
+    for (const c of lobbySockets) send(c.socket, { t: "lobby", tables });
   };
 
   app.get("/ws", { websocket: true }, (socket: WebSocket, req: FastifyRequest) => {
@@ -61,6 +70,7 @@ export function registerGame(app: FastifyInstance, registry: TableRegistry, auth
 
     socket.on("close", () => {
       if (conn.tableId) tableSockets.get(conn.tableId)?.delete(conn);
+      lobbySockets.delete(conn);
     });
 
     function requireTable(): { tableId: string; userId: string } {
@@ -68,10 +78,33 @@ export function registerGame(app: FastifyInstance, registry: TableRegistry, auth
       return { tableId: conn.tableId, userId: conn.userId };
     }
 
+    /** The shared-password gate must be satisfied to see or touch any table. */
+    function gateOk(): boolean {
+      if (!gateEnabled()) return true;
+      return verifyGate(parseCookies(req.headers.cookie)[GATE_COOKIE]);
+    }
+
     async function handle(msg: TClientMsg): Promise<void> {
       switch (msg.t) {
         case "ping":
           return send(socket, { t: "pong", text: msg.text, serverNow: Date.now() });
+
+        case "lobby": {
+          if (!gateOk()) return send(socket, { t: "error", code: "LOCKED", msg: "enter the table password" });
+          // Moving to the lobby view leaves the table's broadcast set (the seat,
+          // if any, stays — it's keyed by userId in the Table, not the socket).
+          if (conn.tableId) tableSockets.get(conn.tableId)?.delete(conn);
+          conn.tableId = null;
+          lobbySockets.add(conn);
+          return send(socket, { t: "lobby", tables: registry.list().map((t) => t.lobbyView()) });
+        }
+
+        case "create": {
+          if (!gateOk()) return send(socket, { t: "error", code: "LOCKED", msg: "enter the table password" });
+          const table = registry.create(msg); // validates cross-field constraints (throws → REJECTED)
+          send(socket, { t: "created", tableId: table.id });
+          return broadcastLobby();
+        }
 
         case "join": {
           const cookies = parseCookies(req.headers.cookie);
@@ -79,12 +112,15 @@ export function registerGame(app: FastifyInstance, registry: TableRegistry, auth
           if (gateEnabled() && !verifyGate(cookies[GATE_COOKIE])) {
             return send(socket, { t: "error", code: "LOCKED", msg: "enter the table password" });
           }
+          const table = registry.get(msg.tableId);
+          if (!table) return send(socket, { t: "error", code: "NO_TABLE", msg: "that table no longer exists" });
           // Authenticated identity wins; client-supplied is dev-only fallback.
           const authed = await auth.userForSession(cookies[SESSION_COOKIE]);
           conn.userId = authed?.id ?? msg.userId;
           conn.name = authed?.displayName ?? msg.name;
+          if (conn.tableId && conn.tableId !== msg.tableId) tableSockets.get(conn.tableId)?.delete(conn); // drop a prior table's set
           conn.tableId = msg.tableId;
-          const table = registry.getOrCreate(msg.tableId);
+          lobbySockets.delete(conn); // now watching a table, not the lobby
           table.setOnChange(() => broadcast(msg.tableId));
           let set = tableSockets.get(msg.tableId);
           if (!set) tableSockets.set(msg.tableId, (set = new Set()));
@@ -95,6 +131,12 @@ export function registerGame(app: FastifyInstance, registry: TableRegistry, auth
         case "sit": {
           const { tableId, userId } = requireTable();
           registry.get(tableId)!.sit(userId, conn.name ?? "Player", msg.seatNo, msg.buyIn);
+          return broadcast(tableId);
+        }
+
+        case "topUp": {
+          const { tableId, userId } = requireTable();
+          registry.get(tableId)!.topUp(userId, msg.amount);
           return broadcast(tableId);
         }
 

@@ -10,6 +10,7 @@
     "build": "pnpm -r --filter @felt/web build",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
+    "felt:gameplay-loop": "pnpm --filter @felt/gameplay-loop loop",
     "db:generate": "pnpm --filter @felt/server db:generate",
     "db:migrate": "pnpm --filter @felt/server db:migrate"
   },

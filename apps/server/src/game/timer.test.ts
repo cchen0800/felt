@@ -41,6 +41,13 @@ function seat3(clock: Clock) {
   return t;
 }
 
+function seat2(clock: Clock) {
+  const t = new Table("t", cfg, clock);
+  t.sit("u0", "A", 0, 100);
+  t.sit("u1", "B", 1, 100);
+  return t;
+}
+
 describe("action timer + time bank", () => {
   it("exposes a deadline = base + time bank on the current actor", () => {
     const clock = new ManualClock();
@@ -95,5 +102,25 @@ describe("action timer + time bank", () => {
     clock.advance(10_000); // within 20s
     t.act("u0", { kind: "call" });
     expect(t.timeBankOf("u0")).toBe(30_000);
+  });
+
+  it("keeps the turn timer armed after a rejected (stale/duplicate) action — B2", () => {
+    const clock = new ManualClock();
+    const t = seat2(clock); // heads-up: calling closes the street and the caller acts again
+    t.startHand("u0", deckWith([]));
+    t.act("u0", { kind: "call" }); // button/SB completes
+    t.act("u1", { kind: "check" }); // BB checks -> flop, u1 (non-button) first to act, no bet
+    expect(t.hand!.street).toBe("flop");
+    expect(t.hand!.toAct).toBe(1);
+
+    // A stale/duplicate action (e.g. a double-clicked "call") is illegal on a fresh
+    // street and throws — but it must NOT disarm u1's clock.
+    expect(() => t.act("u1", { kind: "call" })).toThrow();
+
+    // The clock is still live: on expiry u1 auto-checks and the hand progresses,
+    // instead of hanging with no timer.
+    clock.advance(50_001);
+    expect(t.hand!.players.find((p) => p.seat === 1)!.status).toBe("active");
+    expect(t.hand!.toAct).toBe(0);
   });
 });

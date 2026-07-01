@@ -122,3 +122,56 @@ describe("settlement after a hand", () => {
     expect(s.transfers.length).toBeLessThanOrEqual(2);
   });
 });
+
+describe("seating & re-buys after a completed hand", () => {
+  it("rejects seat changes mid-hand but allows top-up / new seats once complete, resetting state", () => {
+    const t = new Table("t1", cfg, stub);
+    t.sit("u0", "Alice", 0, 100);
+    t.sit("u1", "Bob", 1, 100);
+    t.startHand("u0", deckWith([]));
+
+    // During an active hand: no seat changes at all.
+    expect(() => t.sit("u2", "Cara", 2, 100)).toThrow();
+    expect(() => t.topUp("u0", 50)).toThrow();
+    expect(() => t.leave("u1")).toThrow();
+
+    // Heads-up: the button/SB folds preflop -> BB wins uncontested -> complete.
+    t.act("u0", { kind: "fold" });
+    expect(t.hand!.street).toBe("complete");
+    expect(t.viewFor("u0").payouts).toBeDefined(); // results linger for display
+
+    // Re-buy / top-up a seated player now that the hand is done.
+    const before = t.viewFor("u0").seats.find((s) => s.seatNo === 0)!.stack;
+    t.topUp("u0", 40);
+    expect(t.viewFor("u0").seats.find((s) => s.seatNo === 0)!.stack).toBe(before + 40);
+
+    // Seat a brand-new player in an empty seat after the completed hand.
+    t.sit("u2", "Cara", 2, 100);
+    expect(t.seatedCount()).toBe(3);
+
+    // Next hand deals the new player in and resets lastPayouts + reveal.
+    t.startHand("u0");
+    const v = t.viewFor("u2");
+    expect(v.payouts).toBeUndefined();
+    expect(v.seats.find((s) => s.seatNo === 2)!.hasCards).toBe(true);
+    expect(v.seats.filter((s) => !s.isYou && s.holeCards !== null)).toHaveLength(0);
+  });
+
+  it("counts a top-up in settlement and keeps the books balanced", () => {
+    const t = new Table("t1", cfg, stub);
+    t.sit("u0", "Alice", 0, 100);
+    t.sit("u1", "Bob", 1, 100);
+    t.startHand("u0", deckWith([]));
+    t.act("u0", { kind: "fold" }); // heads-up fold -> complete
+    t.topUp("u1", 50); // Bob re-buys 50 after the hand
+    const s = t.settlement();
+    expect(s.balanced).toBe(true);
+    expect(Object.values(s.net).reduce((a, b) => a + b, 0n)).toBe(0n);
+  });
+
+  it("rejects a top-up for someone who is not seated", () => {
+    const t = new Table("t1", cfg, stub);
+    t.sit("u0", "Alice", 0, 100);
+    expect(() => t.topUp("ghost", 50)).toThrow();
+  });
+});

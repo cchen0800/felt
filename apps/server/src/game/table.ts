@@ -9,8 +9,9 @@ import {
   type HandState,
   type LegalActions,
 } from "@felt/engine";
-import type { LegalView, SeatView, TableView } from "@felt/protocol";
+import type { LegalView, LobbyTableView as LobbyView, SeatView, TableView } from "@felt/protocol";
 import { realClock, type Clock, type TimerHandle } from "./clock";
+import { InMemoryGameStore, type GameStore, type HandArchive, type TableSnapshot } from "./gameStore";
 import { SessionLedger, type Settlement } from "./ledger";
 import { cryptoRandomInt } from "./rng";
 
@@ -29,9 +30,19 @@ export interface TableConfig {
   actionMs: number;
   /** Per-player reserve time (ms), consumed when they exceed the base grant. */
   timeBankMs: number;
+  /** Display name shown in the lobby. Optional for legacy/test tables. */
+  name?: string;
+  /** Buy-in bounds enforced when a player sits. Optional (legacy = unbounded). */
+  minBuyIn?: number;
+  maxBuyIn?: number;
 }
 
 const n = (b: bigint): number => Number(b);
+
+/** Config field fallbacks for tables created before these fields existed. */
+const tableName = (c: TableConfig, id: string): string => c.name ?? (id === "main" ? "Main Table" : id);
+const minBuyIn = (c: TableConfig): number => c.minBuyIn ?? 1;
+const maxBuyIn = (c: TableConfig): number => c.maxBuyIn ?? 1_000_000;
 
 /**
  * A single cash-game table: owns the seats, the money, the button, and the
@@ -64,6 +75,10 @@ export class Table {
   private bankMs = new Map<string, number>(); // userId -> remaining time bank
   private onChange: () => void = () => {};
 
+  // --- durability hooks (wired by the registry to a GameStore) ---
+  private onPersist: () => void = () => {};
+  private onHandArchived: (a: HandArchive) => void = () => {};
+
   constructor(id: string, config: TableConfig, clock: Clock = realClock) {
     this.id = id;
     this.config = config;
@@ -73,6 +88,18 @@ export class Table {
   /** The connection layer registers this so timer-driven changes get broadcast. */
   setOnChange(cb: () => void): void {
     this.onChange = cb;
+  }
+  /** Persist the durable checkpoint (roster + stacks + ledger + hand number). */
+  setOnPersist(cb: () => void): void {
+    this.onPersist = cb;
+  }
+  /** Persist a completed hand to the history archive. */
+  setOnHandArchived(cb: (a: HandArchive) => void): void {
+    this.onHandArchived = cb;
+  }
+  /** Force a durable checkpoint now (e.g. right after a table is created). */
+  persistNow(): void {
+    this.onPersist();
   }
   timeBankOf(userId: string): number {
     return this.bankMs.get(userId) ?? this.config.timeBankMs;
@@ -92,23 +119,51 @@ export class Table {
     return this.seats.size;
   }
 
+  /**
+   * True only while a hand is actually being played. A COMPLETED hand is not
+   * "in progress" — its cards/payouts linger for display until the next hand,
+   * but seating, re-buys, and top-ups are all safe. Seat changes are blocked
+   * only mid-hand (docs/PLAN.md §7.4 — seating happens between hands).
+   */
+  private handInProgress(): boolean {
+    return this.hand !== null && this.hand.street !== "complete";
+  }
+
   sit(userId: string, name: string, seatNo: number, buyIn: number): void {
-    if (this.hand) throw new Error("wait for the hand to finish before sitting");
+    if (this.handInProgress()) throw new Error("wait for the hand to finish before sitting");
     if (seatNo < 0 || seatNo >= this.config.maxSeats) throw new Error("invalid seat");
     if (this.seats.has(seatNo)) throw new Error("seat taken");
     if (this.byUser.has(userId)) throw new Error("already seated");
     if (buyIn <= 0) throw new Error("invalid buy-in");
+    if (buyIn < minBuyIn(this.config)) throw new Error(`buy-in below the ${minBuyIn(this.config)} minimum`);
+    if (buyIn > maxBuyIn(this.config)) throw new Error(`buy-in above the ${maxBuyIn(this.config)} maximum`);
     this.seats.set(seatNo, { userId, name, seatNo, stack: BigInt(buyIn) });
     this.byUser.set(userId, seatNo);
     this.ledger.buyIn(userId, BigInt(buyIn));
     if (!this.bankMs.has(userId)) this.bankMs.set(userId, this.config.timeBankMs);
     if (!this.hostUserId) this.hostUserId = userId; // first to sit hosts (Phase 1)
+    this.onPersist();
+  }
+
+  /**
+   * Add chips to an already-seated player between hands (a re-buy for a busted
+   * stack or a top-up). Recorded to the ledger as a `topup` so settlement nets
+   * it against the player. Blocked during an active hand.
+   */
+  topUp(userId: string, amount: number): void {
+    if (this.handInProgress()) throw new Error("wait for the hand to finish before adding chips");
+    const seatNo = this.byUser.get(userId);
+    if (seatNo === undefined) throw new Error("not seated");
+    if (amount <= 0) throw new Error("invalid amount");
+    this.seats.get(seatNo)!.stack += BigInt(amount);
+    this.ledger.topUp(userId, BigInt(amount));
+    this.onPersist();
   }
 
   leave(userId: string): void {
     const seatNo = this.byUser.get(userId);
     if (seatNo === undefined) return;
-    if (this.hand && this.hand.street !== "complete") throw new Error("cannot leave mid-hand");
+    if (this.handInProgress()) throw new Error("cannot leave mid-hand");
     const seat = this.seats.get(seatNo)!;
     if (seat.stack > 0n) this.ledger.cashOut(userId, seat.stack); // chips leaving the table
     this.seats.delete(seatNo);
@@ -117,6 +172,7 @@ export class Table {
       const next = [...this.seats.values()][0];
       this.hostUserId = next ? next.userId : null;
     }
+    this.onPersist();
   }
 
   private eligible(): Seat[] {
@@ -132,7 +188,7 @@ export class Table {
   /** Start the next hand. `deckOverride` is for tests only. */
   startHand(byUserId: string, deckOverride?: Card[]): void {
     if (!this.isHost(byUserId)) throw new Error("only the host can start the hand");
-    if (this.hand && this.hand.street !== "complete") throw new Error("hand already in progress");
+    if (this.handInProgress()) throw new Error("hand already in progress");
     const players = this.eligible();
     if (players.length < 2) throw new Error("need at least 2 players with chips");
 
@@ -156,9 +212,15 @@ export class Table {
     const seatNo = this.byUser.get(userId);
     if (seatNo === undefined) throw new Error("not seated");
     if (this.hand.toAct !== seatNo) throw new Error("not your turn");
-    this.disarm();
+    // Apply FIRST. An illegal (stale/duplicate) action — e.g. a double-click that
+    // sends a second "call" after the first advanced the street — passes the
+    // toAct check but throws inside applyAction. Doing it before we touch the
+    // timer means a rejected action leaves the CURRENT turn's clock untouched,
+    // instead of disarming it and hanging the hand (B2). `arm()` disarms the old
+    // timer internally, so no explicit pre-disarm is needed.
+    const next = applyAction(this.hand, action);
     this.chargeTimeBank(userId);
-    this.hand = applyAction(this.hand, action);
+    this.hand = next;
     this.afterEngineStep();
     this.arm();
   }
@@ -217,6 +279,20 @@ export class Table {
     this.lastPayouts = h.payouts;
     const contesting = h.players.filter((p) => p.status !== "folded");
     if (contesting.length > 1) for (const p of contesting) this.reveal.add(p.seat);
+
+    // Hand completion is the durable checkpoint: archive the finished hand, then
+    // persist the new seat stacks + hand number. (Only completed hands are ever
+    // written — a mid-hand crash resumes from the previous checkpoint.)
+    this.onHandArchived({
+      tableId: this.id,
+      handNo: this.handNo,
+      buttonSeat: this.buttonSeat!,
+      board: [...h.board],
+      events: h.events,
+      payouts: Object.fromEntries(Object.entries(h.payouts).map(([s, a]) => [s, a.toString()])),
+      finalStacks: h.players.map((p) => ({ seat: p.seat, stack: p.stack.toString() })),
+    });
+    this.onPersist();
   }
 
   legalFor(userId: string): LegalActions | null {
@@ -231,6 +307,62 @@ export class Table {
     const remaining: Record<string, bigint> = {};
     for (const seat of this.seats.values()) remaining[seat.userId] = seat.stack;
     return this.ledger.settlement(remaining);
+  }
+
+  /**
+   * The durable checkpoint: roster + seat stacks + ledger + hand number. It
+   * never includes the live hand — those are voided on recovery — and only ever
+   * reflects a between-hands or just-completed state, so it is always safe to
+   * restore from.
+   */
+  snapshot(): TableSnapshot {
+    return {
+      id: this.id,
+      config: { ...this.config },
+      hostUserId: this.hostUserId,
+      buttonSeat: this.buttonSeat,
+      handNo: this.handNo,
+      seats: [...this.seats.values()]
+        .sort((a, b) => a.seatNo - b.seatNo)
+        .map((s) => ({ seatNo: s.seatNo, userId: s.userId, name: s.name, stack: s.stack })),
+      ledger: this.ledger.all().map((e) => ({ ...e })),
+    };
+  }
+
+  /**
+   * Rebuild a Table from a persisted checkpoint (boot recovery). The live hand
+   * is intentionally left null: any hand that was in flight at crash time is
+   * voided (no chips ever left the seats mid-hand), and play resumes from here.
+   */
+  static restore(snap: TableSnapshot, clock: Clock = realClock): Table {
+    const t = new Table(snap.id, snap.config, clock);
+    t.hostUserId = snap.hostUserId;
+    t.buttonSeat = snap.buttonSeat;
+    t.handNo = snap.handNo;
+    for (const s of snap.seats) {
+      t.seats.set(s.seatNo, { userId: s.userId, name: s.name, seatNo: s.seatNo, stack: s.stack });
+      t.byUser.set(s.userId, s.seatNo);
+      t.bankMs.set(s.userId, snap.config.timeBankMs);
+    }
+    t.ledger = SessionLedger.fromEntries(snap.ledger);
+    return t;
+  }
+
+  /** Compact summary for the lobby list (no per-seat/hole-card data). */
+  lobbyView(): LobbyView {
+    const h = this.hand;
+    return {
+      id: this.id,
+      name: tableName(this.config, this.id),
+      smallBlind: this.config.smallBlind,
+      bigBlind: this.config.bigBlind,
+      seated: this.seats.size,
+      maxSeats: this.config.maxSeats,
+      minBuyIn: minBuyIn(this.config),
+      maxBuyIn: maxBuyIn(this.config),
+      phase: !h ? "waiting" : h.street === "complete" ? "complete" : "playing",
+      handNo: this.handNo,
+    };
   }
 
   /** The ONE redaction gate — never send raw HandState to a client. */
@@ -251,7 +383,11 @@ export class Table {
         if (h) {
           const p = h.players.find((pp) => pp.seat === seat.seatNo);
           if (p) {
-            stack = n(p.stack);
+            // While the hand is live the in-hand stack rules; once it is complete
+            // the authoritative stack is the seat, which reflects any post-hand
+            // top-up / re-buy (afterEngineStep already synced the final result to
+            // the seat, so normal showdown display is unchanged).
+            if (h.street !== "complete") stack = n(p.stack);
             committed = n(p.committedThisRound);
             status = p.status;
             hasCards = p.holeCards !== null && p.status !== "folded";
@@ -291,6 +427,12 @@ export class Table {
 
     return {
       tableId: this.id,
+      name: tableName(this.config, this.id),
+      maxSeats: this.config.maxSeats,
+      minBuyIn: minBuyIn(this.config),
+      maxBuyIn: maxBuyIn(this.config),
+      smallBlind: this.config.smallBlind,
+      bigBlind: this.config.bigBlind,
       phase,
       handNo: this.handNo,
       street: h ? h.street : "waiting",
@@ -314,22 +456,126 @@ export class Table {
 
 export class TableRegistry {
   private tables = new Map<string, Table>();
+  private queues = new Map<string, Promise<unknown>>();
+  private store: GameStore;
+  private clock: Clock;
+
+  constructor(store: GameStore = new InMemoryGameStore(), clock: Clock = realClock) {
+    this.store = store;
+    this.clock = clock;
+  }
+
+  /**
+   * Serialize a table's persistence so writes COMMIT IN ORDER. Durability is
+   * write-behind (the caller never awaits), but the writes for a table must not
+   * race: concurrent saves would deadlock on the seat replace, and a completed
+   * hand's archive must land after the table row that its foreign key needs.
+   * Each op is chained onto the table's previous op.
+   */
+  private enqueue(id: string, op: () => Promise<void>): void {
+    const run = () => op().catch((e) => console.error(`felt: persist failed for ${id}`, e));
+    const prev = this.queues.get(id) ?? Promise.resolve();
+    this.queues.set(id, prev.then(run, run));
+  }
+
+  private wire(t: Table): void {
+    // Snapshot EAGERLY at hook time (state may advance before the write runs),
+    // then enqueue the deferred, ordered write.
+    t.setOnPersist(() => {
+      const snap = t.snapshot();
+      this.enqueue(t.id, () => this.store.saveTable(snap));
+    });
+    t.setOnHandArchived((a) => {
+      this.enqueue(t.id, () => this.store.appendHand(a));
+    });
+  }
+
+  /** Await all pending write-behind persistence (tests / graceful shutdown). */
+  async flush(): Promise<void> {
+    await Promise.all([...this.queues.values()]);
+  }
 
   getOrCreate(id: string): Table {
     let t = this.tables.get(id);
     if (!t) {
-      t = new Table(id, {
-        smallBlind: 1,
-        bigBlind: 2,
-        maxSeats: 9,
-        actionMs: 20_000,
-        timeBankMs: 30_000,
-      });
+      t = new Table(
+        id,
+        { smallBlind: 1, bigBlind: 2, maxSeats: 9, actionMs: 60_000, timeBankMs: 30_000 },
+        this.clock,
+      );
+      this.wire(t);
       this.tables.set(id, t);
     }
     return t;
   }
   get(id: string): Table | undefined {
     return this.tables.get(id);
+  }
+
+  /** Every live table, for the lobby (newest first). */
+  list(): Table[] {
+    return [...this.tables.values()].reverse();
+  }
+
+  /** A short, unambiguous, human-shareable join code (no 0/O/1/I). */
+  private freshId(): string {
+    const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    for (let attempt = 0; attempt < 50; attempt++) {
+      let id = "";
+      for (let i = 0; i < 5; i++) id += alphabet[cryptoRandomInt(alphabet.length)];
+      if (!this.tables.has(id)) return id;
+    }
+    throw new Error("could not allocate a table id");
+  }
+
+  /**
+   * Create a brand-new lobby table from a player's "full config" form. Validates
+   * the cross-field constraints the wire schema can't, persists the (empty) table
+   * immediately so it survives a reboot, and returns it ready to join.
+   */
+  create(opts: {
+    name: string;
+    smallBlind: number;
+    bigBlind: number;
+    maxSeats: number;
+    minBuyIn: number;
+    maxBuyIn: number;
+  }): Table {
+    const name = opts.name.trim();
+    if (!name) throw new Error("table needs a name");
+    if (opts.bigBlind < opts.smallBlind) throw new Error("big blind must be ≥ small blind");
+    if (opts.maxBuyIn < opts.minBuyIn) throw new Error("max buy-in must be ≥ min buy-in");
+    if (opts.minBuyIn < opts.bigBlind) throw new Error("min buy-in must cover the big blind");
+    const t = new Table(
+      this.freshId(),
+      {
+        smallBlind: opts.smallBlind,
+        bigBlind: opts.bigBlind,
+        maxSeats: opts.maxSeats,
+        actionMs: 60_000,
+        timeBankMs: 30_000,
+        name,
+        minBuyIn: opts.minBuyIn,
+        maxBuyIn: opts.maxBuyIn,
+      },
+      this.clock,
+    );
+    this.wire(t);
+    this.tables.set(t.id, t);
+    t.persistNow(); // write the empty table so the lobby survives a restart
+    return t;
+  }
+
+  /**
+   * Boot recovery: rebuild every persisted table from its last checkpoint. Any
+   * unfinished hand is voided (never persisted), so tables come back at their
+   * last completed state. Call once at startup, before serving.
+   */
+  async rehydrate(): Promise<void> {
+    for (const snap of await this.store.loadTables()) {
+      const t = Table.restore(snap, this.clock);
+      this.wire(t);
+      this.tables.set(t.id, t);
+    }
   }
 }

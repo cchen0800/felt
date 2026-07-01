@@ -9,11 +9,13 @@ import { buildAuthService, registerAuthRoutes } from "./auth";
 import { registerGateRoutes } from "./auth/gate";
 import { dbHealthy } from "./db";
 import { env } from "./env";
+import { buildGameStore } from "./game/pgGameStore";
 import { TableRegistry } from "./game/table";
+import { isAssetPath } from "./static-fallback";
 import { registerGame } from "./ws/connection";
 
 const app = Fastify({ logger: true });
-const tables = new TableRegistry();
+const tables = new TableRegistry(buildGameStore());
 const auth = buildAuthService();
 
 // In production the server also serves the built PWA (single origin, so the
@@ -25,6 +27,14 @@ async function start() {
   await app.register(cors, { origin: env.PUBLIC_ORIGIN, credentials: true });
   await app.register(cookie);
   await app.register(websocket);
+
+  // Boot recovery: rebuild tables from Postgres (roster/stacks/ledger/hand no.);
+  // unfinished hands are voided. Never fatal — start empty if recovery fails.
+  try {
+    await tables.rehydrate();
+  } catch (e) {
+    app.log.error({ e }, "table rehydration failed; starting with empty tables");
+  }
 
   // Liveness (always true if the event loop is turning) + optional DB probe.
   app.get("/healthz", async () => ({
@@ -44,10 +54,13 @@ async function start() {
   if (existsSync(webDist)) {
     await app.register(fastifyStatic, { root: webDist, wildcard: false });
     app.setNotFoundHandler((req, reply) => {
+      const pathname = req.url.split("?")[0] ?? req.url;
       const apiPath =
-        req.url.startsWith("/auth") || req.url.startsWith("/ws") || req.url === "/healthz";
-      if (req.method === "GET" && !apiPath) return reply.sendFile("index.html");
-      return reply.code(404).send({ error: "not found" });
+        pathname.startsWith("/auth") || pathname.startsWith("/ws") || pathname === "/healthz";
+      // SPA fallback only for navigation routes; a missing static asset must 404
+      // loudly rather than serve index.html (docs/QA_SESSION.md D1).
+      if (req.method === "GET" && !apiPath && !isAssetPath(pathname)) return reply.sendFile("index.html");
+      return reply.code(404).send({ error: "not found", path: pathname });
     });
     app.log.info(`serving web app from ${webDist}`);
   }

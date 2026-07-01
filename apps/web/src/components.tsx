@@ -1,6 +1,7 @@
-import { useRef, useState } from "react";
-import type { SeatView, TableView } from "@felt/protocol";
-import { act, sit, startHand } from "./socket";
+import { useEffect, useRef, useState } from "react";
+import type { LobbyTableView, SeatView, TableView } from "@felt/protocol";
+import { act, createTable, joinTable, leave, sit, startHand, topUp } from "./socket";
+import { useStore } from "./store";
 import { THEMES, type ThemeId } from "./themes";
 
 const SUIT: Record<string, string> = { c: "♣", d: "♦", h: "♥", s: "♠" };
@@ -58,13 +59,56 @@ export function PlayingCard({
   );
 }
 
+// ---------------- action timer ----------------
+
+/**
+ * Countdown ring for the player on the clock. The server sends `deadlineTs` and
+ * `serverNow` (its clock) in every view; we anchor to the LOCAL clock the first
+ * time a given deadline appears, so the tick is smooth and immune to any
+ * client/server clock skew. Turns red in the final seconds.
+ */
+export function TurnTimer({ deadlineTs, serverNow, size = 30 }: { deadlineTs: number; serverNow: number; size?: number }) {
+  const anchor = useRef<{ deadlineTs: number; localAt: number; remaining: number }>({ deadlineTs: -1, localAt: 0, remaining: 0 });
+  if (anchor.current.deadlineTs !== deadlineTs) {
+    anchor.current = { deadlineTs, localAt: Date.now(), remaining: Math.max(0, deadlineTs - serverNow) };
+  }
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const id = setInterval(() => tick((n) => n + 1), 200);
+    return () => clearInterval(id);
+  }, []);
+
+  const remainingMs = Math.max(0, anchor.current.remaining - (Date.now() - anchor.current.localAt));
+  const total = anchor.current.remaining || 1;
+  const frac = Math.max(0, Math.min(1, remainingMs / total));
+  const secs = Math.ceil(remainingMs / 1000);
+  const urgent = remainingMs <= 8000;
+  const color = urgent ? "#e2726b" : "var(--f-accent)";
+  const r = size / 2 - 2;
+  const circ = 2 * Math.PI * r;
+  return (
+    <div style={{ position: "relative", width: size, height: size, display: "flex", alignItems: "center", justifyContent: "center" }}>
+      <svg width={size} height={size} style={{ position: "absolute", transform: "rotate(-90deg)" }}>
+        <circle cx={size / 2} cy={size / 2} r={r} fill="var(--f-bg)" stroke="var(--f-surface-border)" strokeWidth="2.5" />
+        <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke={color} strokeWidth="2.5" strokeLinecap="round" strokeDasharray={circ} strokeDashoffset={circ * (1 - frac)} style={{ transition: "stroke-dashoffset .2s linear" }} />
+      </svg>
+      <span style={{ position: "relative", zIndex: 1, fontSize: size * 0.42, fontWeight: 700, fontFamily: "var(--f-num-font)", lineHeight: 1, color }}>{secs}</span>
+    </div>
+  );
+}
+
 // ---------------- seat pods ----------------
 
-export function SeatPod({ s }: { s: SeatView }) {
+export function SeatPod({ s, deadlineTs, serverNow }: { s: SeatView; deadlineTs?: number | null; serverNow?: number }) {
   const acting = s.isToAct;
   return (
     <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 5, width: 66, opacity: s.status === "folded" ? 0.36 : 1 }}>
       <div style={{ position: "relative", display: "flex", gap: 3 }}>
+        {acting && deadlineTs != null && serverNow != null && (
+          <div style={{ position: "absolute", right: -13, top: -13, zIndex: 3 }}>
+            <TurnTimer deadlineTs={deadlineTs} serverNow={serverNow} size={28} />
+          </div>
+        )}
         {s.hasCards ? (
           s.holeCards ? (
             <>
@@ -190,7 +234,7 @@ export function OvalTable({ view, desktop = false }: { view: TableView; desktop?
         )}
         {opponents.map((s, i) => (
           <div key={s.seatNo} style={{ position: "absolute", ...arcPos(i, opponents.length, desktop) }}>
-            <SeatPod s={s} />
+            <SeatPod s={s} deadlineTs={view.deadlineTs} serverNow={view.serverNow} />
           </div>
         ))}
 
@@ -216,6 +260,9 @@ export function OvalTable({ view, desktop = false }: { view: TableView; desktop?
                 animation: hero.isToAct ? "fPulse 2s ease-in-out infinite" : undefined,
               }}
             >
+              {hero.isToAct && view.deadlineTs != null && (
+                <TurnTimer deadlineTs={view.deadlineTs} serverNow={view.serverNow} size={28} />
+              )}
               <span style={{ fontSize: 12, fontWeight: 600 }}>{hero.name}</span>
               <span style={{ fontSize: 13, fontWeight: 700, color: hero.isToAct ? "var(--f-accent)" : "var(--f-muted)", fontFamily: "var(--f-num-font)" }}>
                 {hero.stack.toLocaleString()}
@@ -230,6 +277,35 @@ export function OvalTable({ view, desktop = false }: { view: TableView; desktop?
 
 // ---------------- dock / controls ----------------
 
+/**
+ * Between-hands controls for a seated player: add chips (rebuy/top-up) or leave
+ * the table. Only rendered between hands — the server rejects both mid-hand.
+ * A busted player (stack 0) uses this to buy back in.
+ */
+function SeatControls({ view }: { view: TableView }) {
+  const you = view.seats.find((s) => s.isYou);
+  const [amt, setAmt] = useState(100);
+  if (view.youSeat === null || !you) return null;
+  const busted = you.stack <= 0;
+  const box: React.CSSProperties = { background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 12, color: "var(--f-ink)" };
+  return (
+    <div style={{ display: "flex", gap: 8, marginTop: 12, justifyContent: "center", alignItems: "center", flexWrap: "wrap" }}>
+      <input
+        value={amt}
+        onChange={(e) => setAmt(Math.max(1, Number(e.target.value.replace(/[^0-9]/g, "")) || 0))}
+        aria-label="Rebuy amount"
+        style={{ ...box, width: 76, padding: "9px 10px", fontSize: 13, fontFamily: "var(--f-num-font)", textAlign: "center", outline: "none" }}
+      />
+      <button onClick={() => topUp(amt)} style={{ ...box, padding: "9px 16px", fontSize: 13, fontWeight: 700, cursor: "pointer", color: busted ? "var(--f-accent)" : "var(--f-ink)", borderColor: busted ? "var(--f-accent)" : "var(--f-surface-border)" }}>
+        {busted ? "Rebuy" : "Add"} {amt.toLocaleString()}
+      </button>
+      <button onClick={() => leave()} style={{ ...box, padding: "9px 16px", fontSize: 13, fontWeight: 600, cursor: "pointer", color: "var(--f-muted)" }}>
+        Leave
+      </button>
+    </div>
+  );
+}
+
 export function Dock({ view }: { view: TableView }) {
   const [raising, setRaising] = useState(false);
   const legal = view.legal;
@@ -242,6 +318,7 @@ export function Dock({ view }: { view: TableView }) {
           {winners.length ? `Seat ${Number(winners[0]![0]) + 1} wins ${winners[0]![1].toLocaleString()}` : "Hand complete"}
         </div>
         {view.isHost && <PrimaryBtn label="Deal next hand" onClick={() => startHand()} />}
+        <SeatControls view={view} />
       </DockWrap>
     );
   }
@@ -257,6 +334,8 @@ export function Dock({ view }: { view: TableView }) {
             <PrimaryBtn label="Deal" onClick={() => startHand()} />
           </div>
         )}
+        {/* Rebuy / leave are only safe between hands (server blocks them mid-hand). */}
+        {view.phase === "waiting" && <SeatControls view={view} />}
       </DockWrap>
     );
   }
@@ -279,6 +358,13 @@ function RaisePanel({ view, onClose }: { view: TableView; onClose: () => void })
   const min = legal.minRaiseTo;
   const max = legal.maxRaiseTo;
   const [amt, setAmt] = useState(min);
+  // Guard against a double-click on "Raise" bleeding through to this confirm
+  // button (which mounts at the same screen spot): ignore it for ~300ms (B1).
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    const id = setTimeout(() => setArmed(true), 300);
+    return () => clearTimeout(id);
+  }, []);
   const trackRef = useRef<HTMLDivElement | null>(null);
   const clamp = (v: number) => Math.max(min, Math.min(max, v));
   const fillPct = max > min ? ((amt - min) / (max - min)) * 100 : 0;
@@ -327,7 +413,15 @@ function RaisePanel({ view, onClose }: { view: TableView; onClose: () => void })
         <Chip label="All-in" onClick={() => setAmt(max)} />
       </div>
       <div style={{ marginTop: 12 }}>
-        <PrimaryBtn label={`${view.currentBet === 0 ? "Bet" : "Raise to"} ${amt.toLocaleString()}`} onClick={() => { act({ kind: "raise", to: amt }); onClose(); }} />
+        <PrimaryBtn
+          disabled={!armed}
+          label={`${view.currentBet === 0 ? "Bet" : "Raise to"} ${amt.toLocaleString()}`}
+          onClick={() => {
+            if (!armed) return;
+            act({ kind: "raise", to: amt });
+            onClose();
+          }}
+        />
       </div>
     </DockWrap>
   );
@@ -336,7 +430,8 @@ function RaisePanel({ view, onClose }: { view: TableView; onClose: () => void })
 // ---------------- seat picker ----------------
 
 export function SeatPicker({ view, desktop = false }: { view: TableView; desktop?: boolean }) {
-  const [buyIn, setBuyIn] = useState(100);
+  const clampBuyIn = (v: number) => Math.max(view.minBuyIn, Math.min(view.maxBuyIn, v));
+  const [buyIn, setBuyIn] = useState(() => clampBuyIn(100));
   const cx = 50;
   const cy = desktop ? 50 : 46;
   const rx = desktop ? 42 : 54;
@@ -346,13 +441,13 @@ export function SeatPicker({ view, desktop = false }: { view: TableView; desktop
       <div style={{ flex: 1, position: "relative" }}>
         <Felt desktop={desktop} />
         <div style={{ position: "absolute", inset: 0, zIndex: 1 }}>
-          {[0, 1, 2, 3, 4, 5, 6, 7, 8].map((seatNo) => {
-            const a = ((90 + seatNo * (360 / 9)) * Math.PI) / 180;
+          {Array.from({ length: view.maxSeats }, (_, seatNo) => {
+            const a = ((90 + seatNo * (360 / view.maxSeats)) * Math.PI) / 180;
             const pos: React.CSSProperties = { position: "absolute", left: `${cx + rx * Math.cos(a)}%`, top: `${cy + ry * Math.sin(a)}%`, transform: "translate(-50%,-50%)" };
             const occ = view.seats.find((s) => s.seatNo === seatNo);
             if (occ) return <div key={seatNo} style={pos}><SeatPod s={occ} /></div>;
             return (
-              <button key={seatNo} onClick={() => sit(seatNo, buyIn)} style={{ ...pos, background: "none", border: "none", cursor: "pointer", display: "flex", flexDirection: "column", alignItems: "center", gap: 6 }}>
+              <button key={seatNo} onClick={() => sit(seatNo, clampBuyIn(buyIn))} style={{ ...pos, background: "none", border: "none", cursor: "pointer", display: "flex", flexDirection: "column", alignItems: "center", gap: 6 }}>
                 <div style={{ width: 46, height: 46, borderRadius: 99, border: "1.5px dashed var(--f-slot-border)", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--f-muted)", fontSize: 22 }}>+</div>
                 <div style={{ fontSize: 10, color: "var(--f-muted)", fontWeight: 600 }}>Seat {seatNo + 1}</div>
               </button>
@@ -364,12 +459,159 @@ export function SeatPicker({ view, desktop = false }: { view: TableView; desktop
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             <span style={{ fontSize: 13, color: "var(--f-faint)" }}>Buy-in</span>
-            <input value={buyIn} onChange={(e) => setBuyIn(Math.max(1, Number(e.target.value.replace(/[^0-9]/g, "")) || 0))} style={{ width: 90, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 11, color: "var(--f-ink)", padding: "9px 11px", fontSize: 14, fontFamily: "var(--f-num-font)", outline: "none" }} />
+            <input
+              value={buyIn}
+              onChange={(e) => setBuyIn(Math.max(1, Number(e.target.value.replace(/[^0-9]/g, "")) || 0))}
+              onBlur={() => setBuyIn((v) => clampBuyIn(v))}
+              style={{ width: 90, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 11, color: "var(--f-ink)", padding: "9px 11px", fontSize: 14, fontFamily: "var(--f-num-font)", outline: "none" }}
+            />
           </div>
-          <div style={{ fontSize: 12, color: "var(--f-muted)", fontWeight: 600 }}>Tap an open seat to join</div>
+          <div style={{ fontSize: 12, color: "var(--f-muted)", fontWeight: 600, textAlign: "right" }}>
+            {view.minBuyIn.toLocaleString()}–{view.maxBuyIn.toLocaleString()} · tap a seat
+          </div>
         </div>
       </div>
     </div>
+  );
+}
+
+// ---------------- lobby / home ----------------
+
+/** The home screen: every live table on the server, plus a create-table form. */
+export function Home({ desktop = false }: { desktop?: boolean }) {
+  const lobby = useStore((s) => s.lobby);
+  const [creating, setCreating] = useState(false);
+  return (
+    <div style={{ flex: 1, position: "relative", zIndex: 2, overflowY: "auto", padding: desktop ? "8px 24px 32px" : "8px 16px 28px" }}>
+      <div style={{ maxWidth: 620, margin: "0 auto" }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", margin: "6px 0 16px" }}>
+          <div>
+            <div style={{ fontSize: 24, fontWeight: 700, letterSpacing: -0.5, fontFamily: "var(--f-brand-font)", fontStyle: "var(--f-brand-style)", color: "var(--f-brand-color)" }}>Tables</div>
+            <div style={{ fontSize: 12, color: "var(--f-muted)" }}>{lobby === null ? "Loading…" : `${lobby.length} live`}</div>
+          </div>
+          {!creating && (
+            <button onClick={() => setCreating(true)} style={{ padding: "10px 16px", borderRadius: 12, background: "var(--f-primary)", color: "var(--f-primary-ink)", border: "none", fontSize: 14, fontWeight: 700, cursor: "pointer", boxShadow: "var(--f-primary-shadow)" }}>
+              + New table
+            </button>
+          )}
+        </div>
+
+        {creating && <CreateForm onClose={() => setCreating(false)} />}
+
+        <div style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: creating ? 18 : 0 }}>
+          {lobby !== null && lobby.length === 0 && !creating && (
+            <div style={{ textAlign: "center", color: "var(--f-faint)", fontSize: 14, padding: "44px 0" }}>No tables yet — create the first one.</div>
+          )}
+          {(lobby ?? []).map((t) => (
+            <LobbyRow key={t.id} t={t} />
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function LobbyRow({ t }: { t: LobbyTableView }) {
+  const full = t.seated >= t.maxSeats;
+  const badge =
+    t.phase === "playing"
+      ? { label: "In hand", color: "var(--f-accent)" }
+      : t.phase === "complete"
+        ? { label: "Between hands", color: "var(--f-muted)" }
+        : { label: "Open", color: "var(--f-status)" };
+  return (
+    <button onClick={() => joinTable(t.id)} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, width: "100%", textAlign: "left", padding: "14px 16px", borderRadius: 14, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", color: "var(--f-ink)", cursor: "pointer" }}>
+      <div style={{ minWidth: 0 }}>
+        <div style={{ fontSize: 15, fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t.name}</div>
+        <div style={{ fontSize: 12, color: "var(--f-muted)", fontFamily: "var(--f-num-font)", marginTop: 2 }}>
+          {t.smallBlind.toLocaleString()}/{t.bigBlind.toLocaleString()} · buy-in {t.minBuyIn.toLocaleString()}–{t.maxBuyIn.toLocaleString()} · <span style={{ opacity: 0.65 }}>#{t.id}</span>
+        </div>
+      </div>
+      <div style={{ display: "flex", alignItems: "center", gap: 12, flex: "none" }}>
+        <div style={{ textAlign: "right" }}>
+          <div style={{ fontSize: 13, fontWeight: 700, fontFamily: "var(--f-num-font)", color: full ? "var(--f-muted)" : "var(--f-ink)" }}>
+            {t.seated}/{t.maxSeats}
+          </div>
+          <div style={{ fontSize: 10, fontWeight: 700, color: badge.color, letterSpacing: 0.3 }}>{badge.label}</div>
+        </div>
+        <span style={{ color: "var(--f-faint)", fontSize: 18 }}>›</span>
+      </div>
+    </button>
+  );
+}
+
+function CreateForm({ onClose }: { onClose: () => void }) {
+  const [name, setName] = useState("");
+  const [sb, setSb] = useState(1);
+  const [bb, setBb] = useState(2);
+  const [seats, setSeats] = useState(6);
+  const [minBuy, setMinBuy] = useState(40);
+  const [maxBuy, setMaxBuy] = useState(200);
+
+  const err = !name.trim()
+    ? "Give your table a name"
+    : bb < sb
+      ? "Big blind must be ≥ small blind"
+      : maxBuy < minBuy
+        ? "Max buy-in must be ≥ min buy-in"
+        : minBuy < bb
+          ? "Min buy-in must cover the big blind"
+          : null;
+
+  const submit = () => {
+    if (err) return;
+    createTable({ name: name.trim(), smallBlind: sb, bigBlind: bb, maxSeats: seats, minBuyIn: minBuy, maxBuyIn: maxBuy });
+    onClose();
+  };
+
+  return (
+    <div style={{ background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 16, padding: 16 }}>
+      <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 12, color: "var(--f-ink)" }}>New table</div>
+      <input
+        autoFocus
+        value={name}
+        maxLength={40}
+        placeholder="Table name (e.g. Friday Night)"
+        onChange={(e) => setName(e.target.value)}
+        style={{ width: "100%", background: "var(--f-bg)", border: "1px solid var(--f-surface-border)", borderRadius: 11, color: "var(--f-ink)", padding: "11px 12px", fontSize: 15, outline: "none", marginBottom: 12 }}
+      />
+      <div style={{ display: "flex", gap: 10, marginBottom: 10 }}>
+        <NumberField label="Small blind" value={sb} min={1} onChange={setSb} />
+        <NumberField label="Big blind" value={bb} min={1} onChange={setBb} />
+        <NumberField label="Max seats" value={seats} min={2} max={9} onChange={setSeats} />
+      </div>
+      <div style={{ display: "flex", gap: 10 }}>
+        <NumberField label="Min buy-in" value={minBuy} min={1} onChange={setMinBuy} />
+        <NumberField label="Max buy-in" value={maxBuy} min={1} onChange={setMaxBuy} />
+      </div>
+      {err && <div style={{ color: "#e2726b", fontSize: 12, marginTop: 12 }}>{err}</div>}
+      <div style={{ display: "flex", gap: 10, marginTop: 16 }}>
+        <button onClick={onClose} style={{ flex: 1, padding: "13px 0", borderRadius: 13, background: "transparent", border: "1px solid var(--f-surface-border)", color: "var(--f-muted)", fontSize: 14, fontWeight: 600, cursor: "pointer" }}>
+          Cancel
+        </button>
+        <div style={{ flex: 2 }}>
+          <PrimaryBtn disabled={!!err} label="Create table" onClick={submit} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function NumberField({ label, value, onChange, min = 1, max }: { label: string; value: number; onChange: (v: number) => void; min?: number; max?: number }) {
+  return (
+    <label style={{ display: "flex", flexDirection: "column", gap: 5, flex: 1, minWidth: 88 }}>
+      <span style={{ fontSize: 11, color: "var(--f-faint)", fontWeight: 600 }}>{label}</span>
+      <input
+        value={value}
+        inputMode="numeric"
+        onChange={(e) => {
+          let v = Math.max(min, Number(e.target.value.replace(/[^0-9]/g, "")) || 0);
+          if (max !== undefined) v = Math.min(max, v);
+          onChange(v);
+        }}
+        style={{ width: "100%", background: "var(--f-bg)", border: "1px solid var(--f-surface-border)", borderRadius: 10, color: "var(--f-ink)", padding: "10px 11px", fontSize: 14, fontFamily: "var(--f-num-font)", outline: "none" }}
+      />
+    </label>
   );
 }
 
@@ -418,9 +660,9 @@ function DockWrap({ children }: { children: React.ReactNode }) {
   );
 }
 
-export function PrimaryBtn({ label, onClick, grow }: { label: string; onClick: () => void; grow?: boolean }) {
+export function PrimaryBtn({ label, onClick, grow, disabled }: { label: string; onClick: () => void; grow?: boolean; disabled?: boolean }) {
   return (
-    <button onClick={onClick} style={{ width: grow ? undefined : "100%", flex: grow ? 1.2 : undefined, padding: "14px 0", borderRadius: 14, background: "var(--f-primary)", color: "var(--f-primary-ink)", border: "none", fontSize: 15, fontWeight: 700, cursor: "pointer", boxShadow: "var(--f-primary-shadow)" }}>
+    <button onClick={onClick} disabled={disabled} style={{ width: grow ? undefined : "100%", flex: grow ? 1.2 : undefined, padding: "14px 0", borderRadius: 14, background: "var(--f-primary)", color: "var(--f-primary-ink)", border: "none", fontSize: 15, fontWeight: 700, cursor: disabled ? "default" : "pointer", boxShadow: "var(--f-primary-shadow)", opacity: disabled ? 0.5 : 1, transition: "opacity .18s ease" }}>
       {label}
     </button>
   );

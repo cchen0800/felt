@@ -145,6 +145,28 @@ importers:
         specifier: ^5.6.3
         version: 5.9.3
 
+  tools/gameplay-loop:
+    dependencies:
+      '@felt/engine':
+        specifier: workspace:*
+        version: link:../../packages/engine
+      '@felt/server':
+        specifier: workspace:*
+        version: link:../../apps/server
+    devDependencies:
+      '@types/node':
+        specifier: ^22.9.0
+        version: 22.20.0
+      tsx:
+        specifier: ^4.19.2
+        version: 4.22.4
+      typescript:
+        specifier: ^5.6.3
+        version: 5.9.3
+      vitest:
+        specifier: ^2.1.5
+        version: 2.1.9(@types/node@22.20.0)(lightningcss@1.32.0)(terser@5.48.0)
+
 packages:
 
   '@apideck/better-ajv-errors@0.3.7':

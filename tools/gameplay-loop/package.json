@@ -1,0 +1,22 @@
+{
+  "name": "@felt/gameplay-loop",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Deterministic self-play critique harness for the Felt NLH engine",
+  "scripts": {
+    "loop": "tsx run-session.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@felt/engine": "workspace:*",
+    "@felt/server": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.9.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.6.3",
+    "vitest": "^2.1.5"
+  }
+}
