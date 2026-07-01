@@ -3,9 +3,11 @@ import websocket from "@fastify/websocket";
 import Fastify from "fastify";
 import { dbHealthy } from "./db";
 import { env } from "./env";
-import { registerEcho } from "./ws/echo";
+import { TableRegistry } from "./game/table";
+import { registerGame } from "./ws/connection";
 
 const app = Fastify({ logger: true });
+const tables = new TableRegistry();
 
 async function start() {
   await app.register(cors, { origin: env.PUBLIC_ORIGIN, credentials: true });
@@ -19,7 +21,7 @@ async function start() {
   }));
 
   await app.register(async (f) => {
-    registerEcho(f);
+    registerGame(f, tables);
   });
 
   await app.listen({ port: env.PORT, host: env.HOST });

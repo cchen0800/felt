@@ -1,3 +1,4 @@
+/// <reference path="./pokersolver.d.ts" />
 import pokersolver from "pokersolver";
 import type { Card } from "./card";
 
