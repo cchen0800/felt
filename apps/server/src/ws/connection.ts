@@ -157,6 +157,18 @@ export function registerGame(app: FastifyInstance, registry: TableRegistry, auth
           registry.get(tableId)!.act(userId, msg.action as Action);
           return broadcast(tableId);
         }
+
+        case "addBot": {
+          const { tableId, userId } = requireTable();
+          registry.get(tableId)!.addBot(userId, msg.seatNo, msg.style, msg.buyIn);
+          return broadcast(tableId);
+        }
+
+        case "removeBot": {
+          const { tableId, userId } = requireTable();
+          registry.get(tableId)!.removeBot(userId, msg.seatNo);
+          return broadcast(tableId);
+        }
       }
     }
   });

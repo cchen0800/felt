@@ -10,11 +10,16 @@ import {
   type HandState,
   type LegalActions,
 } from "@kig/engine";
-import type { LegalView, LobbyTableView as LobbyView, SeatView, SettleView, TableView } from "@kig/protocol";
+import type { BotStyle, LegalView, LobbyTableView as LobbyView, SeatView, SettleView, TableView } from "@kig/protocol";
 import { realClock, type Clock, type TimerHandle } from "./clock";
+import { botName, botUserId, decideBotAction, parseBot } from "./botPolicy";
 import { InMemoryGameStore, type GameStore, type HandArchive, type TableSnapshot } from "./gameStore";
 import { SessionLedger, type Settlement } from "./ledger";
 import { cryptoRandomInt } from "./rng";
+
+/** How long a bot "thinks" before acting — a short, human-like, randomized beat. */
+const BOT_MIN_DELAY_MS = 700;
+const BOT_MAX_DELAY_MS = 1500;
 
 interface Seat {
   userId: string;
@@ -67,6 +72,13 @@ export class Table {
   private names = new Map<string, string>(); // userId -> display name; kept for departed players so settle-up can still label them
   private lastPayouts: Record<number, bigint> | null = null;
   private reveal = new Set<number>();
+  // Who occupied each seat in the current/just-finished hand. Between hands a
+  // completed hand's cards/commit linger for display, but the occupant of a seat
+  // can change (a bot removed + another added, or a new player sits in a freed
+  // seat) — so a seat only shows that lingering hand data while THIS map still
+  // maps its seat to its current occupant. Otherwise the new occupant would
+  // inherit the departed player's mucked cards.
+  private handUsers = new Map<number, string>();
   private ledger = new SessionLedger();
 
   // --- action timer / time bank ---
@@ -131,6 +143,21 @@ export class Table {
     return this.hand !== null && this.hand.street !== "complete";
   }
 
+  /**
+   * Drop any lingering completed-hand display tied to a seat whose occupant just
+   * changed (left / sat / bot added / bot removed). The `dealtHere` gate in
+   * viewFor keys on userId, which can't tell a fresh sit-down from the same
+   * player who was dealt in — so a human leaving and re-sitting the SAME seat
+   * between hands would otherwise re-reveal the previous hand's hole cards to the
+   * table (docs/PLAN.md §7.3). Clearing the seat's hand identity here closes that.
+   * Only ever called between hands; startHand rebuilds handUsers wholesale.
+   */
+  private clearSeatHandState(seatNo: number): void {
+    this.handUsers.delete(seatNo);
+    this.reveal.delete(seatNo);
+    if (this.lastPayouts) delete this.lastPayouts[seatNo];
+  }
+
   sit(userId: string, name: string, seatNo: number, buyIn: number): void {
     if (this.handInProgress()) throw new Error("wait for the hand to finish before sitting");
     if (seatNo < 0 || seatNo >= this.config.maxSeats) throw new Error("invalid seat");
@@ -145,6 +172,7 @@ export class Table {
     this.ledger.buyIn(userId, BigInt(buyIn));
     if (!this.bankMs.has(userId)) this.bankMs.set(userId, this.config.timeBankMs);
     if (!this.hostUserId) this.hostUserId = userId; // first to sit hosts (Phase 1)
+    this.clearSeatHandState(seatNo); // a fresh occupant inherits none of the seat's last hand
     this.onPersist();
   }
 
@@ -171,11 +199,75 @@ export class Table {
     if (seat.stack > 0n) this.ledger.cashOut(userId, seat.stack); // chips leaving the table
     this.seats.delete(seatNo);
     this.byUser.delete(userId);
+    this.clearSeatHandState(seatNo); // freed seat carries no cards/payout into its next occupant
     if (this.hostUserId === userId) {
-      const next = [...this.seats.values()][0];
+      const next = [...this.seats.values()].find((s) => !parseBot(s.userId)); // hand off to a human, never a bot
       this.hostUserId = next ? next.userId : null;
     }
     this.onPersist();
+  }
+
+  // ---- bots -----------------------------------------------------------------
+  // A bot is an ordinary seat whose userId encodes its style (bot_<style>_<rand>),
+  // so it needs no extra persisted state and the engine treats it like any
+  // player. Bots never host — only humans start hands (see `leave` hand-off).
+
+  /** Seat a bot without the host/hand-progress checks (shared by addBot + create). */
+  private seatBot(seatNo: number, style: BotStyle, buyIn: number): void {
+    if (seatNo < 0 || seatNo >= this.config.maxSeats) throw new Error("invalid seat");
+    if (this.seats.has(seatNo)) throw new Error("seat taken");
+    const stake = Math.max(minBuyIn(this.config), Math.min(maxBuyIn(this.config), buyIn));
+    const taken = new Set([...this.seats.values()].map((s) => s.name));
+    const name = botName(taken, cryptoRandomInt);
+    const userId = botUserId(style, cryptoRandomInt);
+    this.seats.set(seatNo, { userId, name, seatNo, stack: BigInt(stake) });
+    this.byUser.set(userId, seatNo);
+    this.names.set(userId, name);
+    this.ledger.buyIn(userId, BigInt(stake));
+    this.bankMs.set(userId, this.config.timeBankMs);
+    this.clearSeatHandState(seatNo); // a fresh bot inherits none of the seat's last hand
+  }
+
+  /** Host adds a computer opponent to an empty seat, between hands. */
+  addBot(byUserId: string, seatNo: number, style: BotStyle, buyIn: number): void {
+    if (!this.isHost(byUserId)) throw new Error("only the host can add bots");
+    if (this.handInProgress()) throw new Error("wait for the hand to finish before adding a bot");
+    this.seatBot(seatNo, style, buyIn);
+    this.onPersist();
+  }
+
+  /** Host removes a bot from its seat, between hands (its chips cash out cleanly). */
+  removeBot(byUserId: string, seatNo: number): void {
+    if (!this.isHost(byUserId)) throw new Error("only the host can remove bots");
+    if (this.handInProgress()) throw new Error("cannot remove a bot mid-hand");
+    const userId = this.userIdAt(seatNo);
+    if (!userId || !parseBot(userId)) throw new Error("that seat isn't a bot");
+    const seat = this.seats.get(seatNo)!;
+    if (seat.stack > 0n) this.ledger.cashOut(userId, seat.stack);
+    this.seats.delete(seatNo);
+    this.byUser.delete(userId);
+    this.clearSeatHandState(seatNo);
+    this.onPersist();
+  }
+
+  /** Fill the lowest free seats with bots at full stacks (create-time lobby setup). */
+  preseatBots(styles: BotStyle[]): void {
+    let seatNo = 0;
+    for (const style of styles) {
+      while (seatNo < this.config.maxSeats && this.seats.has(seatNo)) seatNo++;
+      if (seatNo >= this.config.maxSeats) break;
+      this.seatBot(seatNo, style, maxBuyIn(this.config));
+      seatNo++;
+    }
+  }
+
+  private botStyleAt(seatNo: number): BotStyle | null {
+    const userId = this.userIdAt(seatNo);
+    return userId ? parseBot(userId) : null;
+  }
+
+  private botDelayMs(): number {
+    return BOT_MIN_DELAY_MS + cryptoRandomInt(BOT_MAX_DELAY_MS - BOT_MIN_DELAY_MS + 1);
   }
 
   private eligible(): Seat[] {
@@ -200,6 +292,7 @@ export class Table {
     this.handNo += 1;
     this.lastPayouts = null;
     this.reveal.clear();
+    this.handUsers = new Map(players.map((s) => [s.seatNo, s.userId]));
     this.hand = createHand(
       { smallBlind: this.config.smallBlind, bigBlind: this.config.bigBlind },
       players.map((s) => ({ seat: s.seatNo, stack: s.stack })),
@@ -237,11 +330,37 @@ export class Table {
       return;
     }
     const userId = this.userIdAt(this.hand.toAct);
+    // A bot on the clock doesn't burn a countdown/time bank — it acts after a
+    // short, human-like beat. No deadline is shown, so no ring ticks on its turn.
+    if (userId && parseBot(userId)) {
+      this.deadlineTs = null;
+      this.timer = this.clock.schedule(this.botDelayMs(), () => this.botMove());
+      return;
+    }
     const bank = userId ? this.timeBankOf(userId) : 0;
     const total = this.config.actionMs + bank;
     this.turnStartedAt = this.clock.now();
     this.deadlineTs = this.turnStartedAt + total;
     this.timer = this.clock.schedule(total, () => this.onTimeout());
+  }
+
+  /**
+   * A bot's turn fired: pick from its policy over the LEGAL actions only, apply
+   * it, then re-arm — which chains straight into the next bot if the action
+   * passed the turn to another one. Each move calls `onChange` so the play
+   * unfolds on clients one action at a time, at a watchable pace.
+   */
+  private botMove(): void {
+    this.timer = null;
+    if (!this.hand || this.hand.street === "complete" || this.hand.toAct === null) return;
+    const style = this.botStyleAt(this.hand.toAct);
+    if (!style) return; // seat is no longer a bot — nothing to do
+    const la = legalActions(this.hand);
+    if (!la) return;
+    this.hand = applyAction(this.hand, decideBotAction(style, la, cryptoRandomInt));
+    this.afterEngineStep();
+    this.arm();
+    this.onChange();
   }
 
   private disarm(): void {
@@ -409,8 +528,15 @@ export class Table {
         let hasCards = false;
         let holeCards: [string, string] | null = null;
 
+        // True iff this seat's CURRENT occupant is the one who was dealt into the
+        // current/just-finished hand. Between hands a completed hand's cards,
+        // commit, button, and payout linger for display — but a seat may have
+        // changed hands (a bot swapped out, a new player sat in a freed seat), and
+        // the new occupant must inherit NONE of the departed player's hand.
+        const dealtHere = this.handUsers.get(seat.seatNo) === seat.userId;
+
         if (h) {
-          const p = h.players.find((pp) => pp.seat === seat.seatNo);
+          const p = dealtHere ? h.players.find((pp) => pp.seat === seat.seatNo) : undefined;
           if (p) {
             // While the hand is live the in-hand stack rules; once it is complete
             // the authoritative stack is the seat, which reflects any post-hand
@@ -441,7 +567,8 @@ export class Table {
           holeCards,
           handRank,
           isYou,
-          isButton: this.buttonSeat === seat.seatNo,
+          isBot: parseBot(seat.userId) !== null,
+          isButton: this.buttonSeat === seat.seatNo && dealtHere,
           isToAct: h ? h.toAct === seat.seatNo : false,
         };
       });
@@ -484,7 +611,13 @@ export class Table {
       seats,
       legal,
       payouts: this.lastPayouts
-        ? Object.fromEntries(Object.entries(this.lastPayouts).map(([k, v]) => [k, n(v)]))
+        ? // Drop a lingering payout for any seat whose occupant has since changed,
+          // so a newly-seated player doesn't show the departed winner's chips.
+          Object.fromEntries(
+            Object.entries(this.lastPayouts)
+              .filter(([seatNo]) => this.handUsers.get(Number(seatNo)) === this.userIdAt(Number(seatNo)))
+              .map(([k, v]) => [k, n(v)]),
+          )
         : undefined,
       settlement: this.settleView(userId),
     };
@@ -577,6 +710,7 @@ export class TableRegistry {
     maxSeats: number;
     minBuyIn: number;
     maxBuyIn: number;
+    bots?: BotStyle[];
   }): Table {
     const name = opts.name.trim();
     if (!name) throw new Error("table needs a name");
@@ -598,8 +732,10 @@ export class TableRegistry {
       this.clock,
     );
     this.wire(t);
+    // Pre-seat any requested bots, leaving at least one seat for the creator.
+    if (opts.bots?.length) t.preseatBots(opts.bots.slice(0, opts.maxSeats - 1));
     this.tables.set(t.id, t);
-    t.persistNow(); // write the empty table so the lobby survives a restart
+    t.persistNow(); // write the (bot-seeded) table so the lobby survives a restart
     return t;
   }
 

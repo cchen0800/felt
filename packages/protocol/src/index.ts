@@ -18,6 +18,23 @@ export const SimpleAction = z.object({ kind: z.enum(["fold", "check", "call"]) }
 export const GameAction = z.union([SimpleAction, RaiseAction]);
 export type GameAction = z.infer<typeof GameAction>;
 
+/**
+ * A computer opponent's playing style. The server maps each to a pure policy that
+ * chooses only from the engine's legal actions (see apps/server/game/botPolicy).
+ * A bot's style is encoded in its server-generated userId, so it needs no extra
+ * persisted column — the seat's existing userId/name/stack round-trip it.
+ */
+export const BotStyle = z.enum(["station", "aggressive", "nit", "random"]);
+export type BotStyle = z.infer<typeof BotStyle>;
+
+/** Human-friendly labels for the four bot styles, shared by the lobby + table UI. */
+export const BOT_STYLE_META: { id: BotStyle; label: string; blurb: string }[] = [
+  { id: "station", label: "Calling Station", blurb: "Calls almost anything, rarely folds" },
+  { id: "aggressive", label: "Maniac", blurb: "Bets and raises relentlessly" },
+  { id: "nit", label: "The Rock", blurb: "Tight — folds unless it's strong" },
+  { id: "random", label: "Wildcard", blurb: "Unpredictable, any legal move" },
+];
+
 /** Fields a player picks when creating a table (the "full config" lobby form). */
 export const CreateTable = z.object({
   name: z.string().min(1).max(40),
@@ -26,6 +43,8 @@ export const CreateTable = z.object({
   maxSeats: z.number().int().min(2).max(9),
   minBuyIn: z.number().int().min(1).max(100_000_000),
   maxBuyIn: z.number().int().min(1).max(100_000_000),
+  /** Bots to pre-seat at full stacks the moment the table is born (lobby setup). */
+  bots: z.array(BotStyle).max(8).optional(),
 });
 export type CreateTable = z.infer<typeof CreateTable>;
 
@@ -46,6 +65,15 @@ export const ClientMsg = z.discriminatedUnion("t", [
   z.object({ t: z.literal("leave") }),
   z.object({ t: z.literal("startHand") }),
   z.object({ t: z.literal("action"), action: GameAction }),
+  /** Host-only, between hands: seat a bot of `style` at `seatNo`, buying in `buyIn`. */
+  z.object({
+    t: z.literal("addBot"),
+    seatNo: z.number().int().min(0).max(8),
+    style: BotStyle,
+    buyIn: z.number().int().positive(),
+  }),
+  /** Host-only, between hands: remove the bot occupying `seatNo`. */
+  z.object({ t: z.literal("removeBot"), seatNo: z.number().int().min(0).max(8) }),
 ]);
 export type ClientMsg = z.infer<typeof ClientMsg>;
 
@@ -63,6 +91,8 @@ export const SeatView = z.object({
   /** Human-readable best hand ("Two Pair", "Flush") — only at a contested showdown. */
   handRank: z.string().nullable(),
   isYou: z.boolean(),
+  /** A computer opponent — the UI tags it and the host can remove it between hands. */
+  isBot: z.boolean(),
   isButton: z.boolean(),
   isToAct: z.boolean(),
 });

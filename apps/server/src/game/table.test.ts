@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { FULL_DECK, type Card } from "@kig/engine";
-import { Table } from "./table";
+import { Table, TableRegistry } from "./table";
+import { InMemoryGameStore } from "./gameStore";
 
 function deckWith(prefix: string[]): Card[] {
   const p = prefix as Card[];
@@ -173,5 +174,174 @@ describe("seating & re-buys after a completed hand", () => {
     const t = new Table("t1", cfg, stub);
     t.sit("u0", "Alice", 0, 100);
     expect(() => t.topUp("ghost", 50)).toThrow();
+  });
+});
+
+describe("bots", () => {
+  it("only the host manages bots, and only bot seats can be removed", () => {
+    const t = new Table("bt", cfg, stub);
+    t.sit("u0", "Alice", 0, 100);
+    t.sit("u1", "Bob", 1, 100);
+    expect(() => t.addBot("u1", 2, "nit", 100)).toThrow(); // Bob isn't the host
+    t.addBot("u0", 2, "nit", 100);
+    expect(t.seatedCount()).toBe(3);
+    const bot = t.viewFor("u0").seats.find((s) => s.seatNo === 2)!;
+    expect(bot.isBot).toBe(true);
+    expect(bot.stack).toBe(100);
+    expect(() => t.removeBot("u0", 0)).toThrow(); // seat 0 is a human, not a bot
+    t.removeBot("u0", 2);
+    expect(t.seatedCount()).toBe(2);
+  });
+
+  it("a bot on the clock acts on its own, so a hand vs a bot completes with no human input for it", () => {
+    // Manual clock: fireNext() runs the single armed timer (there is always
+    // exactly one — arm() disarms the previous before scheduling the next).
+    let seq = 0;
+    let now = 0;
+    const timers: { id: number; at: number; cb: () => void }[] = [];
+    const clock = {
+      now: () => now,
+      schedule: (ms: number, cb: () => void) => {
+        const id = ++seq;
+        timers.push({ id, at: now + ms, cb });
+        return id;
+      },
+      cancel: (h: unknown) => {
+        const i = timers.findIndex((x) => x.id === h);
+        if (i >= 0) timers.splice(i, 1);
+      },
+    };
+    const fireNext = () => {
+      expect(timers.length).toBe(1); // only the current actor's timer is armed
+      const next = timers.shift()!;
+      now = next.at;
+      next.cb();
+    };
+
+    const t = new Table("bt2", cfg, clock);
+    t.sit("u0", "Alice", 0, 100);
+    t.addBot("u0", 1, "station", 100); // a calling station: never folds, checks/calls
+    t.startHand("u0", deckWith([]));
+
+    let guard = 0;
+    while (t.hand!.street !== "complete") {
+      if (++guard > 200) throw new Error("hand did not converge");
+      if (t.hand!.toAct === 1) {
+        fireNext(); // the bot acts by itself — we never call t.act for seat 1
+      } else {
+        const la = t.legalFor("u0")!;
+        t.act("u0", la.canCheck ? { kind: "check" } : { kind: "call" });
+      }
+    }
+    expect(t.hand!.street).toBe("complete");
+    expect(t.viewFor("u0").payouts).toBeDefined();
+  });
+
+  it("a reused seat sheds ALL of the departed player's lingering display (cards, commit, button, payout)", () => {
+    // Manual clock so the button bot can auto-act (heads-up, the button acts first).
+    let seq = 0;
+    let now = 0;
+    const timers: { id: number; at: number; cb: () => void }[] = [];
+    const clock = {
+      now: () => now,
+      schedule: (ms: number, cb: () => void) => {
+        const id = ++seq;
+        timers.push({ id, at: now + ms, cb });
+        return id;
+      },
+      cancel: (h: unknown) => {
+        const i = timers.findIndex((x) => x.id === h);
+        if (i >= 0) timers.splice(i, 1);
+      },
+    };
+    const fireNext = () => {
+      timers.sort((a, b) => a.at - b.at);
+      const nx = timers.shift()!;
+      now = nx.at;
+      nx.cb();
+    };
+
+    const t = new Table("bt5", cfg, clock);
+    t.sit("u0", "Alice", 1, 100); // host, seat 1 (BB heads-up)
+    t.addBot("u0", 0, "station", 100); // bot at seat 0 (button/SB), acts first
+    t.startHand("u0", deckWith([]));
+    expect(t.hand!.toAct).toBe(0);
+    fireNext(); // the bot auto-completes the small blind
+    expect(t.hand!.toAct).toBe(1);
+    t.act("u0", { kind: "fold" }); // Alice folds -> the bot wins, hand complete
+    expect(t.hand!.street).toBe("complete");
+
+    // While the winning bot still sits there, its seat carries the lingering hand.
+    const before = t.viewFor("u0");
+    expect(before.payouts?.["0"]).toBeGreaterThan(0);
+    expect(before.seats.find((s) => s.seatNo === 0)!.isButton).toBe(true);
+
+    // Swap the occupant; the fresh bot inherits none of it.
+    t.removeBot("u0", 0);
+    t.addBot("u0", 0, "nit", 100);
+    const after = t.viewFor("u0");
+    const s0 = after.seats.find((s) => s.seatNo === 0)!;
+    expect(s0.hasCards).toBe(false);
+    expect(s0.holeCards).toBeNull();
+    expect(s0.handRank).toBeNull();
+    expect(s0.committedThisRound).toBe(0);
+    expect(s0.status).toBe("idle");
+    expect(s0.isButton).toBe(false);
+    expect(after.payouts?.["0"]).toBeUndefined();
+  });
+
+  it("re-sitting the SAME seat after a showdown does not re-leak the previous hand's hole cards", () => {
+    // The occupant gate keys on userId; a human's id is stable, so leaving and
+    // re-sitting the same seat between hands must NOT resurrect the revealed cards.
+    const deck = deckWith([
+      "2c", "3h", "As", "7d", "8c", "Ks",
+      "4d", "Qs", "Js", "Ts", "5c", "2d", "6c", "9h",
+    ]);
+    const t = new Table("leak", cfg, stub);
+    t.sit("u0", "Alice", 0, 100);
+    t.sit("u1", "Bob", 1, 100);
+    t.sit("u2", "Cara", 2, 100);
+    t.startHand("u0", deck);
+    t.act("u0", { kind: "call" });
+    t.act("u1", { kind: "call" });
+    t.act("u2", { kind: "check" });
+    for (let street = 0; street < 3; street++) {
+      t.act("u1", { kind: "check" });
+      t.act("u2", { kind: "check" });
+      t.act("u0", { kind: "check" });
+    }
+    // Contested showdown: Cara's cards are revealed to everyone.
+    expect(t.viewFor("u1").seats.find((s) => s.seatNo === 2)!.holeCards).not.toBeNull();
+    // Cara leaves and immediately re-sits the same seat (no new hand dealt).
+    t.leave("u2");
+    t.sit("u2", "Cara", 2, 100);
+    const seat2 = t.viewFor("u1").seats.find((s) => s.seatNo === 2)!;
+    expect(seat2.holeCards).toBeNull();
+    expect(seat2.hasCards).toBe(false);
+    expect(seat2.handRank).toBeNull();
+    expect(seat2.status).toBe("idle");
+    expect(seat2.isButton).toBe(false);
+    expect(t.viewFor("u1").payouts?.["2"]).toBeUndefined();
+  });
+
+  it("create() pre-seats bots into the lowest free seats, always leaving one for the creator", () => {
+    const reg = new TableRegistry(new InMemoryGameStore(), stub);
+    const t = reg.create({
+      name: "Botville",
+      smallBlind: 1,
+      bigBlind: 2,
+      maxSeats: 3,
+      minBuyIn: 40,
+      maxBuyIn: 200,
+      bots: ["nit", "aggressive", "station"], // 3 requested, but maxSeats-1 = 2 seated
+    });
+    expect(t.seatedCount()).toBe(2);
+    const view = t.viewFor("creator");
+    expect(view.seats.map((s) => s.seatNo)).toEqual([0, 1]);
+    expect(view.seats.every((s) => s.isBot)).toBe(true);
+    expect(view.seats.every((s) => s.stack === 200)).toBe(true); // full stacks at maxBuyIn
+    // No human has sat yet, so nobody hosts (a bot must never become host).
+    expect(view.seats.some((s) => s.isYou)).toBe(false);
+    expect(t.isHost(view.seats[0]!.name)).toBe(false);
   });
 });

@@ -1,4 +1,4 @@
-import type { ClientMsg, CreateTable, GameAction, ServerMsg } from "@kig/protocol";
+import type { BotStyle, ClientMsg, CreateTable, GameAction, ServerMsg } from "@kig/protocol";
 import { useStore } from "./store";
 
 let ws: WebSocket | null = null;
@@ -80,3 +80,5 @@ export const topUp = (amount: number) => send({ t: "topUp", amount });
 export const leave = () => send({ t: "leave" });
 export const startHand = () => send({ t: "startHand" });
 export const act = (action: GameAction) => send({ t: "action", action });
+export const addBot = (seatNo: number, style: BotStyle, buyIn: number) => send({ t: "addBot", seatNo, style, buyIn });
+export const removeBot = (seatNo: number) => send({ t: "removeBot", seatNo });

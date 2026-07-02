@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useSpring, useTransform } from "framer-motion";
-import type { LobbyTableView, SeatView, TableView } from "@kig/protocol";
-import { act, createTable, joinTable, leave, sit, startHand, topUp } from "./socket";
+import { BOT_STYLE_META, type BotStyle, type LobbyTableView, type SeatView, type TableView } from "@kig/protocol";
+import { act, addBot, createTable, joinTable, leave, removeBot, sit, startHand, topUp } from "./socket";
 import { useStore } from "./store";
 import { betTrayRowV, betTrayV, dockV, itemV, quick, snappy, soft, staggerV, tap } from "./motion";
 import { THEMES, type ThemeId } from "./themes";
@@ -153,8 +153,13 @@ export function SeatPod({ s, deadlineTs, serverNow, won }: { s: SeatView; deadli
           {s.handRank}
         </div>
       )}
-      <div style={{ fontSize: 11, fontWeight: 600, color: winner || acting ? "var(--f-accent)" : "var(--f-robby-name)", maxWidth: 72, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-        {s.name}
+      <div style={{ display: "flex", alignItems: "center", gap: 4, maxWidth: 72 }}>
+        {s.isBot && (
+          <span style={{ fontSize: 7.5, fontWeight: 800, letterSpacing: 0.5, color: "var(--f-accent-ink)", background: "var(--f-accent)", borderRadius: 4, padding: "1px 3px", flex: "none" }}>BOT</span>
+        )}
+        <span style={{ fontSize: 11, fontWeight: 600, color: winner || acting ? "var(--f-accent)" : "var(--f-robby-name)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          {s.name}
+        </span>
       </div>
       <div
         style={{
@@ -360,6 +365,67 @@ function SeatControls({ view }: { view: TableView }) {
   );
 }
 
+/**
+ * Host-only bot manager, shown between hands. Lists the seated bots (each
+ * removable) and — behind an "Add bot" toggle — the four styles, which drop a
+ * fresh bot into the lowest free seat. Add/remove are server-guarded to between
+ * hands, so this only renders in the waiting / complete dock states.
+ */
+function BotBar({ view }: { view: TableView }) {
+  const [open, setOpen] = useState(false);
+  if (!view.isHost) return null;
+  const bots = view.seats.filter((s) => s.isBot);
+  const occupied = new Set(view.seats.map((s) => s.seatNo));
+  const freeSeat = Array.from({ length: view.maxSeats }, (_, i) => i).find((n) => !occupied.has(n));
+  const canAdd = freeSeat !== undefined;
+  // A full-ish default stack, clamped to the table's buy-in bounds (server re-clamps).
+  const buyIn = Math.min(view.maxBuyIn, Math.max(view.minBuyIn, view.bigBlind * 100));
+  if (!canAdd && bots.length === 0) return null; // nothing to manage on a full human table
+
+  return (
+    <div style={{ marginTop: 14, borderTop: "1px solid var(--f-surface-border)", paddingTop: 12 }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+        <span style={{ fontSize: 11, color: "var(--f-faint)", fontWeight: 700, letterSpacing: 0.5 }}>
+          BOTS · {bots.length} seated
+        </span>
+        {canAdd && (
+          <motion.button whileTap={tap} onClick={() => setOpen((o) => !o)} style={{ padding: "6px 12px", borderRadius: 10, background: open ? "var(--f-surface)" : "var(--f-acting-bg)", border: open ? "1px solid var(--f-surface-border)" : "var(--f-acting-border)", color: open ? "var(--f-muted)" : "var(--f-accent)", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>
+            {open ? "Done" : "+ Add bot"}
+          </motion.button>
+        )}
+      </div>
+
+      {bots.length > 0 && (
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
+          {bots.map((b) => (
+            <motion.button key={b.seatNo} layout whileTap={tap} onClick={() => removeBot(b.seatNo)} title="Remove bot" style={{ display: "flex", alignItems: "center", gap: 6, padding: "5px 10px", borderRadius: 99, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", color: "var(--f-ink)", fontSize: 12, fontWeight: 600, cursor: "pointer" }}>
+              {b.name} <span style={{ color: "var(--f-muted)", fontSize: 15, lineHeight: 1 }}>×</span>
+            </motion.button>
+          ))}
+        </div>
+      )}
+
+      <AnimatePresence>
+        {open && canAdd && (
+          <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} style={{ overflow: "hidden" }}>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 7, marginTop: 10 }}>
+              {BOT_STYLE_META.map((m) => (
+                // Close the tray on add: the freed-seat number is a per-render
+                // closure, so requiring a reopen for the next bot guarantees the
+                // updated roster (and a fresh free seat) before the following add
+                // — no double-add into a stale seat ("seat taken").
+                <motion.button key={m.id} whileTap={tap} title={m.blurb} onClick={() => { addBot(freeSeat, m.id, buyIn); setOpen(false); }} style={{ padding: "8px 11px", borderRadius: 10, background: "transparent", border: "1px solid var(--f-surface-border)", color: "var(--f-ink)", fontSize: 12, fontWeight: 600, cursor: "pointer" }}>
+                  + {m.label}
+                </motion.button>
+              ))}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+
 export function Dock({ view }: { view: TableView }) {
   const [raising, setRaising] = useState(false);
   const [amt, setAmt] = useState(0);
@@ -415,6 +481,7 @@ export function Dock({ view }: { view: TableView }) {
         </motion.div>
         {view.isHost && <PrimaryBtn label="Deal next hand" onClick={() => startHand()} />}
         <SeatControls view={view} />
+        <BotBar view={view} />
       </DockWrap>
     );
   }
@@ -432,6 +499,7 @@ export function Dock({ view }: { view: TableView }) {
         )}
         {/* Rebuy / leave are only safe between hands (server blocks them mid-hand). */}
         {view.phase === "waiting" && <SeatControls view={view} />}
+        {view.phase === "waiting" && <BotBar view={view} />}
       </DockWrap>
     );
   }
@@ -714,6 +782,8 @@ function CreateForm({ onClose }: { onClose: () => void }) {
   const [seats, setSeats] = useState(6);
   const [minBuy, setMinBuy] = useState(40);
   const [maxBuy, setMaxBuy] = useState(200);
+  const [bots, setBots] = useState<BotStyle[]>([]);
+  const maxBots = Math.max(0, seats - 1); // always leave a seat for the creator
 
   const err = !name.trim()
     ? "Give your table a name"
@@ -727,7 +797,8 @@ function CreateForm({ onClose }: { onClose: () => void }) {
 
   const submit = () => {
     if (err) return;
-    createTable({ name: name.trim(), smallBlind: sb, bigBlind: bb, maxSeats: seats, minBuyIn: minBuy, maxBuyIn: maxBuy });
+    const seated = bots.slice(0, maxBots);
+    createTable({ name: name.trim(), smallBlind: sb, bigBlind: bb, maxSeats: seats, minBuyIn: minBuy, maxBuyIn: maxBuy, bots: seated.length ? seated : undefined });
     onClose();
   };
 
@@ -752,6 +823,47 @@ function CreateForm({ onClose }: { onClose: () => void }) {
         <NumberField label="Min buy-in" value={minBuy} min={1} onChange={setMinBuy} />
         <NumberField label="Max buy-in" value={maxBuy} min={1} onChange={setMaxBuy} />
       </div>
+
+      {/* Optional: seat computer opponents the moment the table is created. */}
+      <div style={{ marginTop: 16 }}>
+        <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", marginBottom: 8 }}>
+          <span style={{ fontSize: 11, color: "var(--f-faint)", fontWeight: 600 }}>Bots (optional)</span>
+          <span style={{ fontSize: 11, color: "var(--f-muted)", fontFamily: "var(--f-num-font)" }}>{Math.min(bots.length, maxBots)}/{maxBots}</span>
+        </div>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 7 }}>
+          {BOT_STYLE_META.map((m) => {
+            const full = bots.length >= maxBots;
+            return (
+              <motion.button
+                key={m.id}
+                type="button"
+                whileTap={full ? undefined : tap}
+                disabled={full}
+                onClick={() => setBots((b) => [...b, m.id])}
+                title={m.blurb}
+                style={{ padding: "8px 11px", borderRadius: 10, background: "transparent", border: "1px solid var(--f-surface-border)", color: "var(--f-ink)", fontSize: 12, fontWeight: 600, cursor: full ? "default" : "pointer", opacity: full ? 0.4 : 1 }}
+              >
+                + {m.label}
+              </motion.button>
+            );
+          })}
+        </div>
+        <AnimatePresence>
+          {bots.length > 0 && (
+            <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10, overflow: "hidden" }}>
+              {bots.map((id, i) => {
+                const meta = BOT_STYLE_META.find((m) => m.id === id)!;
+                return (
+                  <motion.button key={i} layout type="button" whileTap={tap} onClick={() => setBots((b) => b.filter((_, j) => j !== i))} style={{ display: "flex", alignItems: "center", gap: 6, padding: "5px 9px", borderRadius: 99, background: "var(--f-acting-bg)", border: "var(--f-acting-border)", color: "var(--f-ink)", fontSize: 12, fontWeight: 600, cursor: "pointer" }}>
+                    {meta.label} <span style={{ color: "var(--f-muted)", fontSize: 15, lineHeight: 1 }}>×</span>
+                  </motion.button>
+                );
+              })}
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
+
       <AnimatePresence mode="wait">
         {err && <motion.div key={err} initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} style={{ color: "#e2726b", fontSize: 12, marginTop: 12 }}>{err}</motion.div>}
       </AnimatePresence>
