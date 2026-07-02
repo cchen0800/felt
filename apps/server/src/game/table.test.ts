@@ -403,6 +403,28 @@ describe("bots", () => {
     expect(() => restored.startHand("u0")).toThrow(); // still can't deal after a restart
   });
 
+  it("create() makes the creator the owner immediately (deletable before sitting)", () => {
+    const reg = new TableRegistry(new InMemoryGameStore(), stub);
+    const t = reg.create({ name: "Mine", smallBlind: 1, bigBlind: 2, maxSeats: 6, minBuyIn: 40, maxBuyIn: 200 }, "creator");
+    expect(t.isHost("creator")).toBe(true);
+    expect(t.lobbyView("creator").isHost).toBe(true);
+    expect(t.lobbyView("someone-else").isHost).toBe(false);
+    // A later sitter does NOT steal host from the creator.
+    t.sit("other", "Other", 0, 100);
+    expect(t.isHost("creator")).toBe(true);
+    expect(t.isHost("other")).toBe(false);
+  });
+
+  it("lobbyView flags isHost only for the table's owner", () => {
+    const t = new Table("lv", cfg, stub);
+    t.sit("u0", "Alice", 0, 100); // first to sit → host
+    t.sit("u1", "Bob", 1, 100);
+    expect(t.lobbyView("u0").isHost).toBe(true);
+    expect(t.lobbyView("u1").isHost).toBe(false);
+    expect(t.lobbyView(null).isHost).toBe(false); // anonymous lobby viewer
+    expect(t.lobbyView().isHost).toBe(false);
+  });
+
   it("registry.remove() deletes a table from memory and the store", async () => {
     const store = new InMemoryGameStore();
     const reg = new TableRegistry(store, stub);

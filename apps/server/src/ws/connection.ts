@@ -44,10 +44,11 @@ export function registerGame(app: FastifyInstance, registry: TableRegistry, auth
     broadcastLobby();
   };
 
+  // Per-viewer so each player's own tables are flagged (isHost) for lobby delete.
+  const lobbyFor = (userId: string | null) => registry.list().map((t) => t.lobbyView(userId));
   const broadcastLobby = () => {
     if (lobbySockets.size === 0) return;
-    const tables = registry.list().map((t) => t.lobbyView());
-    for (const c of lobbySockets) send(c.socket, { t: "lobby", tables });
+    for (const c of lobbySockets) send(c.socket, { t: "lobby", tables: lobbyFor(c.userId) });
   };
 
   app.get("/ws", { websocket: true }, (socket: WebSocket, req: FastifyRequest) => {
@@ -91,17 +92,26 @@ export function registerGame(app: FastifyInstance, registry: TableRegistry, auth
 
         case "lobby": {
           if (!gateOk()) return send(socket, { t: "error", code: "LOCKED", msg: "enter the table password" });
+          // Identify the viewer (auth cookie wins; else the client-supplied id) so
+          // the lobby can flag the tables they host — same identity rule as `join`.
+          const authed = await auth.userForSession(parseCookies(req.headers.cookie)[SESSION_COOKIE]);
+          if (authed) conn.userId = authed.id;
+          else if (msg.userId) conn.userId = msg.userId;
           // Moving to the lobby view leaves the table's broadcast set (the seat,
           // if any, stays — it's keyed by userId in the Table, not the socket).
           if (conn.tableId) tableSockets.get(conn.tableId)?.delete(conn);
           conn.tableId = null;
           lobbySockets.add(conn);
-          return send(socket, { t: "lobby", tables: registry.list().map((t) => t.lobbyView()) });
+          return send(socket, { t: "lobby", tables: lobbyFor(conn.userId) });
         }
 
         case "create": {
           if (!gateOk()) return send(socket, { t: "error", code: "LOCKED", msg: "enter the table password" });
-          const table = registry.create(msg); // validates cross-field constraints (throws → REJECTED)
+          // Resolve identity (auth cookie wins) so the creator owns the table — the
+          // lobby subscribe usually set conn.userId already, but be robust either way.
+          const authed = await auth.userForSession(parseCookies(req.headers.cookie)[SESSION_COOKIE]);
+          if (authed) conn.userId = authed.id;
+          const table = registry.create(msg, conn.userId ?? undefined); // validates cross-field constraints (throws → REJECTED)
           send(socket, { t: "created", tableId: table.id });
           return broadcastLobby();
         }
@@ -177,10 +187,13 @@ export function registerGame(app: FastifyInstance, registry: TableRegistry, auth
         }
 
         case "deleteTable": {
-          const { tableId, userId } = requireTable();
+          // `tableId` targets a table from the lobby; otherwise close the one you're at.
+          if (!conn.userId) throw new Error("who are you?");
+          const tableId = msg.tableId ?? conn.tableId;
+          if (!tableId) throw new Error("no table to close");
           const table = registry.get(tableId);
           if (!table) return; // already gone
-          if (!table.isHost(userId)) throw new Error("only the table owner can close the table");
+          if (!table.isHost(conn.userId)) throw new Error("only the table owner can close the table");
           registry.remove(tableId);
           // Tell everyone watching it's closed (they return to the lobby), then
           // drop the socket set and refresh the lobby list for everyone else.

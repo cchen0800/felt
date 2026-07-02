@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { checkGate, gateLogin } from "./api";
 import { Dock, Home, OvalTable, PrimaryBtn, SeatPicker, Settings, Settle } from "./components";
-import { connect, enterLobby, setName } from "./socket";
+import { connect, enterLobby, landing, setName } from "./socket";
 import { useStore } from "./store";
 import { itemV, screenV, staggerV, tap, toastV } from "./motion";
 import { loadThemeId, setTheme, type ThemeId } from "./themes";
@@ -18,7 +18,7 @@ export function App() {
       useStore.setState({ gated: ok });
       if (ok) {
         connect();
-        if (useStore.getState().name) enterLobby(); // land in the lobby, not a table
+        if (useStore.getState().name) landing(); // lobby, or straight into a ?t= invite table
       }
     });
   }, []);
@@ -195,7 +195,7 @@ function GateScreen() {
     useStore.setState({ gated: true });
     setName(name.trim());
     connect();
-    enterLobby();
+    landing(); // lobby, or straight into a ?t= invite table
   };
 
   const ready = !!name.trim() && !!pw && !busy;
@@ -220,7 +220,7 @@ function NameGate() {
   const go = () => {
     if (!value.trim()) return;
     setName(value.trim());
-    enterLobby();
+    landing(); // lobby, or straight into a ?t= invite table
   };
   const input: React.CSSProperties = { width: "100%", maxWidth: 300, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 16, color: "var(--f-ink)", padding: 16, fontSize: 16, textAlign: "center", outline: "none" };
   return (

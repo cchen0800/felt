@@ -50,8 +50,10 @@ export type CreateTable = z.infer<typeof CreateTable>;
 
 export const ClientMsg = z.discriminatedUnion("t", [
   z.object({ t: z.literal("ping"), text: z.string().max(500) }),
-  /** Subscribe to the lobby: receive the live table list + updates. */
-  z.object({ t: z.literal("lobby") }),
+  /** Subscribe to the lobby: receive the live table list + updates. `userId`
+   *  identifies the viewer so the list can mark the tables they host (an
+   *  authenticated session cookie, when present, overrides it server-side). */
+  z.object({ t: z.literal("lobby"), userId: z.string().min(1).max(64).optional() }),
   /** Create a new table (server replies with `created`, then the client joins it). */
   CreateTable.extend({ t: z.literal("create") }),
   z.object({
@@ -74,8 +76,9 @@ export const ClientMsg = z.discriminatedUnion("t", [
   }),
   /** Host-only, between hands: remove the bot occupying `seatNo`. */
   z.object({ t: z.literal("removeBot"), seatNo: z.number().int().min(0).max(8) }),
-  /** Host-only: permanently close the table (everyone is returned to the lobby). */
-  z.object({ t: z.literal("deleteTable") }),
+  /** Host-only: permanently close a table (everyone is returned to the lobby).
+   *  `tableId` targets a table from the lobby list; omit it to close the one you're at. */
+  z.object({ t: z.literal("deleteTable"), tableId: z.string().min(1).max(64).optional() }),
   /** Host-only: announce (on) or cancel (off) that this is the session's last hand. */
   z.object({ t: z.literal("lastHand"), on: z.boolean() }),
 ]);
@@ -117,9 +120,11 @@ export const LegalView = z
   .nullable();
 export type LegalView = z.infer<typeof LegalView>;
 
-/** One player's line in the settle-up ledger. Chips settle 1:1 with dollars. */
+/** One player's line in the settle-up ledger. Chips settle 1:1 with dollars.
+ *  Deliberately carries NO raw userId — identity is unauthenticated (client-asserted
+ *  until magic-link auth lands), so leaking a player's id to the whole table would
+ *  let anyone impersonate them for host-only actions. `isYou` is server-computed. */
 export const SettlePlayer = z.object({
-  userId: z.string(),
   name: z.string(),
   boughtIn: z.number(), // total buy-ins + top-ups
   chips: z.number(), // chips currently on the table (seated) or taken off (left)
@@ -187,6 +192,8 @@ export const LobbyTableView = z.object({
   maxBuyIn: z.number(),
   phase: z.enum(["waiting", "playing", "complete"]),
   handNo: z.number(),
+  /** True when the viewer owns this table — they can delete it from the lobby. */
+  isHost: z.boolean(),
 });
 export type LobbyTableView = z.infer<typeof LobbyTableView>;
 

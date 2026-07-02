@@ -466,7 +466,6 @@ export class Table {
       .map((u) => {
         const seated = remaining[u] !== undefined;
         return {
-          userId: u,
           name: nameOf(u),
           boughtIn: n(this.ledger.boughtIn(u)),
           chips: n(seated ? remaining[u]! : this.ledger.cashedOut(u)),
@@ -522,8 +521,9 @@ export class Table {
     return t;
   }
 
-  /** Compact summary for the lobby list (no per-seat/hole-card data). */
-  lobbyView(): LobbyView {
+  /** Compact summary for the lobby list (no per-seat/hole-card data). `viewerId`
+   *  is the requesting player, so the row can flag the tables they host. */
+  lobbyView(viewerId?: string | null): LobbyView {
     const h = this.hand;
     return {
       id: this.id,
@@ -536,6 +536,7 @@ export class Table {
       maxBuyIn: maxBuyIn(this.config),
       phase: !h ? "waiting" : h.street === "complete" ? "complete" : "playing",
       handNo: this.handNo,
+      isHost: viewerId != null && this.hostUserId === viewerId,
     };
   }
 
@@ -739,15 +740,18 @@ export class TableRegistry {
    * the cross-field constraints the wire schema can't, persists the (empty) table
    * immediately so it survives a reboot, and returns it ready to join.
    */
-  create(opts: {
-    name: string;
-    smallBlind: number;
-    bigBlind: number;
-    maxSeats: number;
-    minBuyIn: number;
-    maxBuyIn: number;
-    bots?: BotStyle[];
-  }): Table {
+  create(
+    opts: {
+      name: string;
+      smallBlind: number;
+      bigBlind: number;
+      maxSeats: number;
+      minBuyIn: number;
+      maxBuyIn: number;
+      bots?: BotStyle[];
+    },
+    hostUserId?: string,
+  ): Table {
     const name = opts.name.trim();
     if (!name) throw new Error("table needs a name");
     if (opts.bigBlind < opts.smallBlind) throw new Error("big blind must be ≥ small blind");
@@ -767,6 +771,9 @@ export class TableRegistry {
       },
       this.clock,
     );
+    // The creator owns the table from the start — so they can manage or delete it
+    // (from the lobby) even before sitting. `sit` only claims host if none is set.
+    if (hostUserId) t.hostUserId = hostUserId;
     this.wire(t);
     // Pre-seat any requested bots, leaving at least one seat for the creator.
     if (opts.bots?.length) t.preseatBots(opts.bots.slice(0, opts.maxSeats - 1));

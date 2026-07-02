@@ -46,8 +46,13 @@ run migrations by itself — `deploy/run.sh` now runs `pnpm db:migrate` on start
 DATABASE_URL), so a kickstart applies pending migrations before booting. Generate migrations with
 `pnpm db:generate` and commit the `apps/server/drizzle/` files.
 
-Next: real magic-link email (Resend key). Phase 2: antes/straddles, run-it-twice, insurance,
-rebuys, table-config screen.
+Next: **per-user auth (SECURITY)** — identity is currently client-asserted (the client's
+`userId`); the shared Caddy password gates entry but doesn't verify *who* you are, so host-only
+actions (delete/close table, deal, add/remove bots, last-hand) trust a spoofable id. Wire the
+magic-link session (Resend key → opaque Postgres sessions) so `auth.userForSession` returns a real
+identity and `conn.userId` is bound to it — that closes the host-action impersonation gap. (Mitigated
+for now: no raw `userId` is sent over the wire, so a victim's id can't be read off the network.)
+Phase 2: antes/straddles, run-it-twice, insurance, rebuys, table-config screen.
 
 ## Context graph
 - **Domain:** ventures / side-project · **Tier:** 2

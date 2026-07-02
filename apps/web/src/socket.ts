@@ -10,7 +10,7 @@ let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 
 function resubscribe() {
   if (!target) return;
-  if (target.kind === "lobby") return send({ t: "lobby" });
+  if (target.kind === "lobby") return send({ t: "lobby", userId: useStore.getState().userId });
   const { userId } = useStore.getState();
   send({ t: "join", tableId: target.tableId, userId, name: pendingName ?? useStore.getState().name });
 }
@@ -35,7 +35,12 @@ function open() {
     else if (m.t === "lobby") useStore.setState({ lobby: m.tables, error: null });
     else if (m.t === "created") joinTable(m.tableId); // hop straight into the table we just made
     else if (m.t === "closed") enterLobby(); // the table's owner closed it — back to the lobby
-    else if (m.t === "error") useStore.setState({ error: m.msg });
+    else if (m.t === "error") {
+      useStore.setState({ error: m.msg });
+      // A dead join target (e.g. an invite link to a table that was deleted) would
+      // otherwise strand us mid-join with no view; fall back to the lobby.
+      if (m.code === "NO_TABLE") enterLobby();
+    }
   };
 }
 
@@ -61,7 +66,24 @@ export function setName(name: string) {
 export function enterLobby() {
   target = { kind: "lobby" };
   useStore.setState({ mode: "lobby", view: null });
-  send({ t: "lobby" });
+  send({ t: "lobby", userId: useStore.getState().userId });
+}
+
+// The invite target from a friend's link (`?t=<id>`), captured ONCE at load so
+// repeated landing() calls (e.g. React StrictMode's double-invoked boot effect)
+// stay consistent — otherwise the first call consumes the param and a second
+// would wrongly fall back to the lobby.
+const inviteTableId = typeof location !== "undefined" ? new URLSearchParams(location.search).get("t") : null;
+
+/** First landing once the gate + name are satisfied: jump straight into a shared
+ *  invite table if the URL carried one, otherwise show the lobby. */
+export function landing() {
+  if (inviteTableId) {
+    if (location.search) history.replaceState(null, "", location.pathname); // tidy the URL
+    joinTable(inviteTableId);
+  } else {
+    enterLobby();
+  }
 }
 
 export function createTable(cfg: CreateTable) {
@@ -83,5 +105,5 @@ export const startHand = () => send({ t: "startHand" });
 export const act = (action: GameAction) => send({ t: "action", action });
 export const addBot = (seatNo: number, style: BotStyle, buyIn: number) => send({ t: "addBot", seatNo, style, buyIn });
 export const removeBot = (seatNo: number) => send({ t: "removeBot", seatNo });
-export const deleteTable = () => send({ t: "deleteTable" });
+export const deleteTable = (tableId?: string) => send({ t: "deleteTable", ...(tableId ? { tableId } : {}) });
 export const lastHand = (on: boolean) => send({ t: "lastHand", on });

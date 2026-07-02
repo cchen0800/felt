@@ -896,6 +896,99 @@ export function Home({ desktop = false }: { desktop?: boolean }) {
   );
 }
 
+/**
+ * The per-table "⋮" options menu in the lobby: copy an invite link (opens straight
+ * into the table for a friend) and — for the owner — delete the table. A fixed
+ * backdrop closes it on an outside tap; delete is a two-tap confirm inside the menu.
+ */
+function TableMenu({ t }: { t: LobbyTableView }) {
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  // The menu is position:fixed (anchored to the button's rect) so it escapes the
+  // lobby's overflow:auto scroll clip; it flips upward when a bottom row lacks room.
+  const [pos, setPos] = useState<{ right: number; top?: number; bottom?: number }>({ right: 0, top: 0 });
+  const [confirmDel, setConfirmDel] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [manualUrl, setManualUrl] = useState<string | null>(null);
+
+  const toggle = () => {
+    if (open) return setOpen(false);
+    const r = btnRef.current?.getBoundingClientRect();
+    if (r) {
+      const right = Math.max(8, window.innerWidth - r.right);
+      setPos(window.innerHeight - r.bottom < 140 ? { right, bottom: window.innerHeight - r.top + 6 } : { right, top: r.bottom + 6 });
+    }
+    setConfirmDel(false);
+    setCopied(false);
+    setManualUrl(null);
+    setOpen(true);
+  };
+
+  const invite = () => {
+    const url = `${location.origin}/?t=${t.id}`;
+    const ok = () => {
+      setCopied(true);
+      setTimeout(() => setOpen(false), 1100);
+    };
+    // Only claim success when the clipboard actually took it; otherwise (insecure
+    // context / rejection) show the link so it can be copied by hand.
+    if (navigator.clipboard?.writeText) navigator.clipboard.writeText(url).then(ok, () => setManualUrl(url));
+    else setManualUrl(url);
+  };
+
+  const item: React.CSSProperties = { display: "flex", alignItems: "center", width: "100%", textAlign: "left", padding: "12px 15px", background: "transparent", border: "none", fontSize: 13, fontWeight: 600, cursor: "pointer", whiteSpace: "nowrap" };
+
+  return (
+    <div style={{ flex: "none", display: "flex" }}>
+      <motion.button
+        ref={btnRef}
+        whileTap={tap}
+        aria-label="Table options"
+        onClick={toggle}
+        style={{ width: 44, alignSelf: "stretch", borderRadius: 14, background: open ? "var(--f-acting-bg)" : "var(--f-surface)", border: open ? "var(--f-acting-border)" : "1px solid var(--f-surface-border)", color: "var(--f-muted)", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 20, fontWeight: 700, lineHeight: 1 }}
+      >
+        ⋮
+      </motion.button>
+      <AnimatePresence>
+        {open && (
+          <>
+            <div onClick={() => setOpen(false)} style={{ position: "fixed", inset: 0, zIndex: 40 }} />
+            <motion.div
+              initial={{ opacity: 0, y: -6, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -6, scale: 0.96 }}
+              transition={quick}
+              style={{ position: "fixed", right: pos.right, top: pos.top, bottom: pos.bottom, zIndex: 41, minWidth: 210, maxWidth: "calc(100vw - 16px)", background: "var(--f-elevated)", border: "1px solid var(--f-surface-border)", borderRadius: 12, overflow: "hidden", boxShadow: "0 14px 36px rgba(0,0,0,.4)" }}
+            >
+              {manualUrl ? (
+                <div style={{ padding: "12px 15px", fontSize: 12 }}>
+                  <div style={{ color: "var(--f-muted)", marginBottom: 6 }}>Copy this invite link:</div>
+                  <div style={{ userSelect: "all", wordBreak: "break-all", fontFamily: "var(--f-num-font)", color: "var(--f-ink)" }}>{manualUrl}</div>
+                </div>
+              ) : (
+                <>
+                  <motion.button whileTap={tap} onClick={invite} style={{ ...item, color: copied ? "var(--f-accent)" : "var(--f-ink)" }}>
+                    {copied ? "Invite link copied ✓" : "Invite a friend"}
+                  </motion.button>
+                  {t.isHost && (
+                    <motion.button
+                      whileTap={tap}
+                      onClick={() => (confirmDel ? deleteTable(t.id) : setConfirmDel(true))}
+                      style={{ ...item, color: "#e2726b", borderTop: "1px solid var(--f-surface-border)" }}
+                    >
+                      {confirmDel ? "Tap again to delete" : "Delete table"}
+                    </motion.button>
+                  )}
+                </>
+              )}
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}
+
 function LobbyRow({ t }: { t: LobbyTableView }) {
   const full = t.seated >= t.maxSeats;
   const badge =
@@ -905,32 +998,33 @@ function LobbyRow({ t }: { t: LobbyTableView }) {
         ? { label: "Between hands", color: "var(--f-muted)" }
         : { label: "Open", color: "var(--f-status)" };
   return (
-    <motion.button
-      layout
-      variants={itemV}
-      whileHover={{ scale: 1.015, transition: snappy }}
-      whileTap={{ scale: 0.985 }}
-      onClick={() => joinTable(t.id)}
-      style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, width: "100%", textAlign: "left", padding: "14px 16px", borderRadius: 14, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", color: "var(--f-ink)", cursor: "pointer" }}
-    >
-      <div style={{ minWidth: 0 }}>
-        <div style={{ fontSize: 15, fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t.name}</div>
-        <div style={{ fontSize: 12, color: "var(--f-muted)", fontFamily: "var(--f-num-font)", marginTop: 2 }}>
-          {usd(t.smallBlind)}/{usd(t.bigBlind)} · buy-in {usd(t.minBuyIn)}–{usd(t.maxBuyIn)} · <span style={{ opacity: 0.65 }}>#{t.id}</span>
-        </div>
-      </div>
-      <div style={{ display: "flex", alignItems: "center", gap: 12, flex: "none" }}>
-        <div style={{ textAlign: "right" }}>
-          <div style={{ fontSize: 13, fontWeight: 700, fontFamily: "var(--f-num-font)", color: full ? "var(--f-muted)" : "var(--f-ink)" }}>
-            <AnimatedNumber value={t.seated} />/{t.maxSeats}
+    <motion.div layout variants={itemV} style={{ display: "flex", alignItems: "stretch", gap: 8 }}>
+      <motion.button
+        whileHover={{ scale: 1.015, transition: snappy }}
+        whileTap={{ scale: 0.985 }}
+        onClick={() => joinTable(t.id)}
+        style={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, textAlign: "left", padding: "14px 16px", borderRadius: 14, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", color: "var(--f-ink)", cursor: "pointer" }}
+      >
+        <div style={{ minWidth: 0 }}>
+          <div style={{ fontSize: 15, fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t.name}</div>
+          <div style={{ fontSize: 12, color: "var(--f-muted)", fontFamily: "var(--f-num-font)", marginTop: 2 }}>
+            {usd(t.smallBlind)}/{usd(t.bigBlind)} · buy-in {usd(t.minBuyIn)}–{usd(t.maxBuyIn)} · <span style={{ opacity: 0.65 }}>#{t.id}</span>
           </div>
-          <AnimatePresence mode="wait">
-            <motion.div key={badge.label} initial={{ opacity: 0, y: 3 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -3 }} style={{ fontSize: 10, fontWeight: 700, color: badge.color, letterSpacing: 0.3 }}>{badge.label}</motion.div>
-          </AnimatePresence>
         </div>
-        <span style={{ color: "var(--f-faint)", fontSize: 18 }}>›</span>
-      </div>
-    </motion.button>
+        <div style={{ display: "flex", alignItems: "center", gap: 12, flex: "none" }}>
+          <div style={{ textAlign: "right" }}>
+            <div style={{ fontSize: 13, fontWeight: 700, fontFamily: "var(--f-num-font)", color: full ? "var(--f-muted)" : "var(--f-ink)" }}>
+              <AnimatedNumber value={t.seated} />/{t.maxSeats}
+            </div>
+            <AnimatePresence mode="wait">
+              <motion.div key={badge.label} initial={{ opacity: 0, y: 3 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -3 }} style={{ fontSize: 10, fontWeight: 700, color: badge.color, letterSpacing: 0.3 }}>{badge.label}</motion.div>
+            </AnimatePresence>
+          </div>
+          <span style={{ color: "var(--f-faint)", fontSize: 18 }}>›</span>
+        </div>
+      </motion.button>
+      <TableMenu t={t} />
+    </motion.div>
   );
 }
 
@@ -1172,8 +1266,8 @@ export function Settle({ view, onClose }: { view: TableView; onClose: () => void
       <div style={{ fontSize: 12, color: "var(--f-muted)", marginBottom: 20 }}>Chips settle 1:1 with dollars · no money moves through the app</div>
 
       <motion.div variants={staggerV} initial="initial" animate="animate" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-        {s.players.map((p) => (
-          <motion.div key={p.userId} variants={itemV} style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 14px", borderRadius: 14, background: p.isYou ? "var(--f-acting-bg)" : "var(--f-surface)", border: p.isYou ? "var(--f-acting-border)" : "1px solid var(--f-surface-border)" }}>
+        {s.players.map((p, i) => (
+          <motion.div key={`${p.name}-${i}`} variants={itemV} style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 14px", borderRadius: 14, background: p.isYou ? "var(--f-acting-bg)" : "var(--f-surface)", border: p.isYou ? "var(--f-acting-border)" : "1px solid var(--f-surface-border)" }}>
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ fontSize: 14, fontWeight: 700, color: "var(--f-ink)" }}>
                 {p.name}
