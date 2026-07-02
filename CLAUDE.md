@@ -34,14 +34,19 @@ WebSockets ride the same HTTP ingress; app-level ping/pong every 15s stays under
 ~100s idle timeout. Ship with `/ship`.
 
 ## Status
-**Live on the Mini** at `kig.leveragedxlabs.com` (behind a Caddy password gate), first cut =
-**Node-only / in-memory** (no Postgres yet). Full engine + table + ledger + timers + magic-link
-auth are built and tested (53 tests). Run by LaunchAgent `com.chris.kig` on :18091; the server
-also serves the built PWA. Redeploy: rsync `~/felt` → `mac-mini:/Users/chris/apps/kig/app/` then
-`launchctl kickstart -k gui/$(id -u)/com.chris.kig` (rebuild `@kig/web` first if the web changed).
+**Live on the Mini** at `felt.leveragedxlabs.com` (behind a Caddy password gate), on **Postgres**
+persistence (DATABASE_URL in the Mini-only `kig.env`, NOT the repo `.env` which is stale). Full
+engine + table + ledger + timers + magic-link auth + boot recovery are built and tested. Run by
+LaunchAgent `com.chris.kig` on :18091; the server also serves the built PWA.
 
-Next: Postgres persistence + boot recovery, real magic-link email (Resend key), and the reworked
-responsive UI (desktop oval / mobile stacked). Phase 2: antes/straddles, run-it-twice, insurance,
+**Redeploy:** rebuild `@kig/web` first if the web changed, then rsync `~/felt` →
+`mac-mini:/Users/chris/apps/kig/app/` (excluding `.env`/`node_modules`/`.git`) then
+`launchctl kickstart -k gui/$(id -u)/com.chris.kig`. ⚠ **Schema changes:** rsync+kickstart does NOT
+run migrations by itself — `deploy/run.sh` now runs `pnpm db:migrate` on startup (using `kig.env`'s
+DATABASE_URL), so a kickstart applies pending migrations before booting. Generate migrations with
+`pnpm db:generate` and commit the `apps/server/drizzle/` files.
+
+Next: real magic-link email (Resend key). Phase 2: antes/straddles, run-it-twice, insurance,
 rebuys, table-config screen.
 
 ## Context graph
