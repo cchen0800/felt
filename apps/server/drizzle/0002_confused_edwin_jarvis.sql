@@ -1,0 +1,1 @@
+ALTER TABLE "game_tables" ADD COLUMN "last_hand_no" integer;

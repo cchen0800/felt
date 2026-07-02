@@ -23,6 +23,8 @@ export interface TableSnapshot {
   hostUserId: string | null;
   buttonSeat: number | null;
   handNo: number;
+  /** The hand number the host declared as the session's last (null = still open). */
+  lastHandNo: number | null;
   seats: SeatSnapshot[];
   ledger: LedgerEntry[];
 }
@@ -46,6 +48,8 @@ export interface GameStore {
   loadTables(): Promise<TableSnapshot[]>;
   /** Completed-hand history for a table, ascending by hand number (audit/tests). */
   handHistory(tableId: string): Promise<HandArchive[]>;
+  /** Permanently drop a table and its history (the owner closed it). */
+  deleteTable(id: string): Promise<void>;
 }
 
 const cloneSnapshot = (s: TableSnapshot): TableSnapshot => ({
@@ -79,5 +83,9 @@ export class InMemoryGameStore implements GameStore {
   }
   async handHistory(tableId: string): Promise<HandArchive[]> {
     return [...(this.hands.get(tableId) ?? [])].sort((a, b) => a.handNo - b.handNo);
+  }
+  async deleteTable(id: string): Promise<void> {
+    this.tables.delete(id);
+    this.hands.delete(id);
   }
 }

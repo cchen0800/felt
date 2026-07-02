@@ -175,6 +175,11 @@ class OrderingGameStore implements GameStore {
   async handHistory(id: string): Promise<HandArchive[]> {
     return [...(this.hands.get(id) ?? [])];
   }
+  async deleteTable(id: string): Promise<void> {
+    await this.tick();
+    this.tables.delete(id);
+    this.hands.delete(id);
+  }
 }
 
 describe("write-behind persistence is serialized (FK-safe, ordered)", () => {
@@ -205,6 +210,7 @@ describe.skipIf(!process.env.DATABASE_URL)("PgGameStore (Mini Postgres path)", (
       hostUserId: "u0",
       buttonSeat: 0,
       handNo: 1,
+      lastHandNo: 2,
       seats: [
         { seatNo: 0, userId: "u0", name: "Alice", stack: 104n },
         { seatNo: 1, userId: "u1", name: "Bob", stack: 96n },
@@ -226,6 +232,7 @@ describe.skipIf(!process.env.DATABASE_URL)("PgGameStore (Mini Postgres path)", (
 
     const loaded = (await store.loadTables()).find((t) => t.id === id)!;
     expect(loaded.handNo).toBe(1);
+    expect(loaded.lastHandNo).toBe(2); // the "last hand" flag survives a round-trip
     expect(loaded.seats.find((s) => s.seatNo === 0)!.stack).toBe(104n); // bigint round-trip
     expect(loaded.ledger).toHaveLength(2);
     const hist = await store.handHistory(id);

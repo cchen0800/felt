@@ -17,9 +17,10 @@ import { InMemoryGameStore, type GameStore, type HandArchive, type TableSnapshot
 import { SessionLedger, type Settlement } from "./ledger";
 import { cryptoRandomInt } from "./rng";
 
-/** How long a bot "thinks" before acting — a short, human-like, randomized beat. */
-const BOT_MIN_DELAY_MS = 700;
-const BOT_MAX_DELAY_MS = 1500;
+/** How long a bot "thinks" before acting — a human-like, randomized beat. Kept
+ *  deliberately unhurried so the table is watchable and doesn't feel robotic. */
+const BOT_MIN_DELAY_MS = 1600;
+const BOT_MAX_DELAY_MS = 3400;
 
 interface Seat {
   userId: string;
@@ -79,6 +80,9 @@ export class Table {
   // maps its seat to its current occupant. Otherwise the new occupant would
   // inherit the departed player's mucked cards.
   private handUsers = new Map<number, string>();
+  // The hand number that is the session's LAST (host called "last hand"), or null.
+  // Once handNo reaches it and the hand finishes, no more hands can be dealt.
+  private lastHandNo: number | null = null;
   private ledger = new SessionLedger();
 
   // --- action timer / time bank ---
@@ -266,6 +270,25 @@ export class Table {
     return userId ? parseBot(userId) : null;
   }
 
+  // ---- last hand / end of session ------------------------------------------
+
+  /**
+   * Host announces (or cancels) the last hand. Turning it on marks the CURRENT
+   * hand as final if one is in progress, otherwise the next one to be dealt.
+   * Once that hand finishes, `startHand` is blocked and the table shows settle-up.
+   * Turning it off reopens the table (lets the session continue).
+   */
+  callLastHand(byUserId: string, on: boolean): void {
+    if (!this.isHost(byUserId)) throw new Error("only the host can call the last hand");
+    this.lastHandNo = on ? (this.handInProgress() ? this.handNo : this.handNo + 1) : null;
+    this.onPersist();
+  }
+
+  /** True once the announced final hand has been played out (no more hands). */
+  private sessionEnded(): boolean {
+    return this.lastHandNo !== null && this.handNo >= this.lastHandNo && !this.handInProgress();
+  }
+
   private botDelayMs(): number {
     return BOT_MIN_DELAY_MS + cryptoRandomInt(BOT_MAX_DELAY_MS - BOT_MIN_DELAY_MS + 1);
   }
@@ -284,6 +307,7 @@ export class Table {
   startHand(byUserId: string, deckOverride?: Card[]): void {
     if (!this.isHost(byUserId)) throw new Error("only the host can start the hand");
     if (this.handInProgress()) throw new Error("hand already in progress");
+    if (this.lastHandNo !== null && this.handNo >= this.lastHandNo) throw new Error("the last hand has been played — settle up");
     const players = this.eligible();
     if (players.length < 2) throw new Error("need at least 2 players with chips");
 
@@ -469,6 +493,7 @@ export class Table {
       hostUserId: this.hostUserId,
       buttonSeat: this.buttonSeat,
       handNo: this.handNo,
+      lastHandNo: this.lastHandNo,
       seats: [...this.seats.values()]
         .sort((a, b) => a.seatNo - b.seatNo)
         .map((s) => ({ seatNo: s.seatNo, userId: s.userId, name: s.name, stack: s.stack })),
@@ -486,6 +511,7 @@ export class Table {
     t.hostUserId = snap.hostUserId;
     t.buttonSeat = snap.buttonSeat;
     t.handNo = snap.handNo;
+    t.lastHandNo = snap.lastHandNo ?? null; // survive a restart so an ended session stays ended
     for (const s of snap.seats) {
       t.seats.set(s.seatNo, { userId: s.userId, name: s.name, seatNo: s.seatNo, stack: s.stack });
       t.byUser.set(s.userId, s.seatNo);
@@ -568,6 +594,7 @@ export class Table {
           handRank,
           isYou,
           isBot: parseBot(seat.userId) !== null,
+          isHost: this.hostUserId === seat.userId,
           isButton: this.buttonSeat === seat.seatNo && dealtHere,
           isToAct: h ? h.toAct === seat.seatNo : false,
         };
@@ -608,6 +635,8 @@ export class Table {
       serverNow: this.clock.now(),
       youSeat,
       isHost: this.isHost(userId),
+      lastCall: this.lastHandNo !== null && !this.sessionEnded(),
+      sessionEnded: this.sessionEnded(),
       seats,
       legal,
       payouts: this.lastPayouts
@@ -680,6 +709,13 @@ export class TableRegistry {
   }
   get(id: string): Table | undefined {
     return this.tables.get(id);
+  }
+
+  /** Permanently remove a table (the owner closed it) — from memory and the store. */
+  remove(id: string): void {
+    if (!this.tables.has(id)) return;
+    this.tables.delete(id);
+    this.enqueue(id, () => this.store.deleteTable(id)); // ordered after any pending saves
   }
 
   /** Every live table, for the lobby (newest first). */

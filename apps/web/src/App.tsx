@@ -61,7 +61,7 @@ function AppShell({
 
   const content =
     screen === "settings" ? (
-      <Settings current={theme} onPick={pickTheme} onClose={() => setScreen("table")} />
+      <Settings current={theme} onPick={pickTheme} onClose={() => setScreen("table")} view={view} />
     ) : screen === "settle" && view ? (
       <Settle view={view} onClose={() => setScreen("table")} />
     ) : inLobby ? (
@@ -73,7 +73,7 @@ function AppShell({
     ) : (
       <>
         <OvalTable view={view} desktop={desktop} />
-        <Dock view={view} />
+        <Dock view={view} onSettle={() => setScreen("settle")} />
       </>
     );
 

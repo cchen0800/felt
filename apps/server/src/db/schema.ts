@@ -67,6 +67,7 @@ export const gameTables = pgTable("game_tables", {
   hostUserId: text("host_user_id"),
   buttonSeat: integer("button_seat"),
   handNo: integer("hand_no").notNull().default(0),
+  lastHandNo: integer("last_hand_no"), // the announced final hand (null = session open)
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

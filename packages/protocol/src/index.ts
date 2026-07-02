@@ -74,6 +74,10 @@ export const ClientMsg = z.discriminatedUnion("t", [
   }),
   /** Host-only, between hands: remove the bot occupying `seatNo`. */
   z.object({ t: z.literal("removeBot"), seatNo: z.number().int().min(0).max(8) }),
+  /** Host-only: permanently close the table (everyone is returned to the lobby). */
+  z.object({ t: z.literal("deleteTable") }),
+  /** Host-only: announce (on) or cancel (off) that this is the session's last hand. */
+  z.object({ t: z.literal("lastHand"), on: z.boolean() }),
 ]);
 export type ClientMsg = z.infer<typeof ClientMsg>;
 
@@ -93,6 +97,8 @@ export const SeatView = z.object({
   isYou: z.boolean(),
   /** A computer opponent — the UI tags it and the host can remove it between hands. */
   isBot: z.boolean(),
+  /** The table owner (host) — surfaced so every seat clearly shows who runs the table. */
+  isHost: z.boolean(),
   isButton: z.boolean(),
   isToAct: z.boolean(),
 });
@@ -157,6 +163,10 @@ export const TableView = z.object({
   serverNow: z.number(),
   youSeat: z.number().nullable(),
   isHost: z.boolean(),
+  /** The host has called the last hand — the current/next hand is the final one. */
+  lastCall: z.boolean(),
+  /** The final hand has been played; no more hands can be dealt (time to settle up). */
+  sessionEnded: z.boolean(),
   seats: z.array(SeatView),
   legal: LegalView,
   payouts: z.record(z.string(), z.number()).optional(),
@@ -186,6 +196,8 @@ export const ServerMsg = z.discriminatedUnion("t", [
   z.object({ t: z.literal("lobby"), tables: z.array(LobbyTableView) }),
   z.object({ t: z.literal("created"), tableId: z.string() }),
   z.object({ t: z.literal("table"), view: TableView }),
+  /** The table you're watching was closed by its owner — go back to the lobby. */
+  z.object({ t: z.literal("closed"), tableId: z.string() }),
   z.object({ t: z.literal("error"), code: z.string(), msg: z.string() }),
 ]);
 export type ServerMsg = z.infer<typeof ServerMsg>;

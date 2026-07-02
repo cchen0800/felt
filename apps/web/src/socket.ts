@@ -34,6 +34,7 @@ function open() {
     if (m.t === "table") useStore.setState({ view: m.view, mode: "table", tableId: m.view.tableId, error: null });
     else if (m.t === "lobby") useStore.setState({ lobby: m.tables, error: null });
     else if (m.t === "created") joinTable(m.tableId); // hop straight into the table we just made
+    else if (m.t === "closed") enterLobby(); // the table's owner closed it — back to the lobby
     else if (m.t === "error") useStore.setState({ error: m.msg });
   };
 }
@@ -82,3 +83,5 @@ export const startHand = () => send({ t: "startHand" });
 export const act = (action: GameAction) => send({ t: "action", action });
 export const addBot = (seatNo: number, style: BotStyle, buyIn: number) => send({ t: "addBot", seatNo, style, buyIn });
 export const removeBot = (seatNo: number) => send({ t: "removeBot", seatNo });
+export const deleteTable = () => send({ t: "deleteTable" });
+export const lastHand = (on: boolean) => send({ t: "lastHand", on });

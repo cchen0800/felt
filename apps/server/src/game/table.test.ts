@@ -324,6 +324,17 @@ describe("bots", () => {
     expect(t.viewFor("u1").payouts?.["2"]).toBeUndefined();
   });
 
+  it("marks the host seat with isHost in the view", () => {
+    const t = new Table("host", cfg, stub);
+    t.sit("u0", "Alice", 0, 100); // first to sit → host
+    t.sit("u1", "Bob", 1, 100);
+    t.addBot("u0", 2, "nit", 100);
+    const seats = t.viewFor("u1").seats;
+    expect(seats.find((s) => s.seatNo === 0)!.isHost).toBe(true);
+    expect(seats.find((s) => s.seatNo === 1)!.isHost).toBe(false);
+    expect(seats.find((s) => s.seatNo === 2)!.isHost).toBe(false); // a bot is never host
+  });
+
   it("create() pre-seats bots into the lowest free seats, always leaving one for the creator", () => {
     const reg = new TableRegistry(new InMemoryGameStore(), stub);
     const t = reg.create({
@@ -343,5 +354,65 @@ describe("bots", () => {
     // No human has sat yet, so nobody hosts (a bot must never become host).
     expect(view.seats.some((s) => s.isYou)).toBe(false);
     expect(t.isHost(view.seats[0]!.name)).toBe(false);
+  });
+
+  it("last hand: after the announced final hand, no more can be dealt", () => {
+    const t = new Table("lh", cfg, stub);
+    t.sit("u0", "Alice", 0, 100);
+    t.sit("u1", "Bob", 1, 100);
+    t.callLastHand("u0", true); // between hands → the NEXT hand is the last
+    expect(t.viewFor("u0").lastCall).toBe(true);
+    expect(t.viewFor("u0").sessionEnded).toBe(false);
+    t.startHand("u0", deckWith([])); // deal the final hand
+    t.act("u0", { kind: "fold" }); // heads-up: button/SB folds → complete
+    expect(t.viewFor("u0").sessionEnded).toBe(true);
+    expect(t.viewFor("u0").lastCall).toBe(false);
+    expect(() => t.startHand("u0")).toThrow(); // no dealing after the last hand
+  });
+
+  it("last hand called mid-hand can be cancelled to keep playing", () => {
+    const t = new Table("lh2", cfg, stub);
+    t.sit("u0", "Alice", 0, 100);
+    t.sit("u1", "Bob", 1, 100);
+    t.startHand("u0", deckWith([]));
+    t.callLastHand("u0", true); // the current hand is the last
+    expect(t.viewFor("u0").lastCall).toBe(true);
+    t.callLastHand("u0", false); // …then cancel it
+    t.act("u0", { kind: "fold" });
+    expect(t.viewFor("u0").sessionEnded).toBe(false);
+    expect(() => t.startHand("u0")).not.toThrow();
+  });
+
+  it("only the host can call the last hand", () => {
+    const t = new Table("lh3", cfg, stub);
+    t.sit("u0", "Alice", 0, 100);
+    t.sit("u1", "Bob", 1, 100);
+    expect(() => t.callLastHand("u1", true)).toThrow();
+  });
+
+  it("an ended session stays ended across snapshot/restore", () => {
+    const t = new Table("lh4", cfg, stub);
+    t.sit("u0", "Alice", 0, 100);
+    t.sit("u1", "Bob", 1, 100);
+    t.callLastHand("u0", true);
+    t.startHand("u0", deckWith([]));
+    t.act("u0", { kind: "fold" }); // the final hand completes
+    expect(t.viewFor("u0").sessionEnded).toBe(true);
+    const restored = Table.restore(t.snapshot(), stub);
+    expect(restored.viewFor("u0").sessionEnded).toBe(true);
+    expect(() => restored.startHand("u0")).toThrow(); // still can't deal after a restart
+  });
+
+  it("registry.remove() deletes a table from memory and the store", async () => {
+    const store = new InMemoryGameStore();
+    const reg = new TableRegistry(store, stub);
+    const t = reg.create({ name: "Doomed", smallBlind: 1, bigBlind: 2, maxSeats: 6, minBuyIn: 40, maxBuyIn: 200 });
+    await reg.flush();
+    expect((await store.loadTables()).some((s) => s.id === t.id)).toBe(true);
+    reg.remove(t.id);
+    await reg.flush();
+    expect(reg.get(t.id)).toBeUndefined();
+    expect(reg.list().some((x) => x.id === t.id)).toBe(false);
+    expect((await store.loadTables()).some((s) => s.id === t.id)).toBe(false);
   });
 });

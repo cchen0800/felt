@@ -169,6 +169,28 @@ export function registerGame(app: FastifyInstance, registry: TableRegistry, auth
           registry.get(tableId)!.removeBot(userId, msg.seatNo);
           return broadcast(tableId);
         }
+
+        case "lastHand": {
+          const { tableId, userId } = requireTable();
+          registry.get(tableId)!.callLastHand(userId, msg.on);
+          return broadcast(tableId);
+        }
+
+        case "deleteTable": {
+          const { tableId, userId } = requireTable();
+          const table = registry.get(tableId);
+          if (!table) return; // already gone
+          if (!table.isHost(userId)) throw new Error("only the table owner can close the table");
+          registry.remove(tableId);
+          // Tell everyone watching it's closed (they return to the lobby), then
+          // drop the socket set and refresh the lobby list for everyone else.
+          const conns = tableSockets.get(tableId);
+          if (conns) {
+            for (const c of conns) send(c.socket, { t: "closed", tableId });
+            tableSockets.delete(tableId);
+          }
+          return broadcastLobby();
+        }
       }
     }
   });

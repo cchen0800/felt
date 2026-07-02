@@ -26,6 +26,7 @@ export class PgGameStore implements GameStore {
           hostUserId: snap.hostUserId,
           buttonSeat: snap.buttonSeat,
           handNo: snap.handNo,
+          lastHandNo: snap.lastHandNo,
           updatedAt: new Date(),
         })
         .onConflictDoUpdate({
@@ -35,6 +36,7 @@ export class PgGameStore implements GameStore {
             hostUserId: snap.hostUserId,
             buttonSeat: snap.buttonSeat,
             handNo: snap.handNo,
+            lastHandNo: snap.lastHandNo,
             updatedAt: new Date(),
           },
         });
@@ -105,6 +107,7 @@ export class PgGameStore implements GameStore {
         hostUserId: t.hostUserId,
         buttonSeat: t.buttonSeat,
         handNo: t.handNo,
+        lastHandNo: t.lastHandNo ?? null,
         seats: seats.map((s) => ({ seatNo: s.seatNo, userId: s.userId, name: s.name, stack: s.stack })),
         ledger: ledger.map<LedgerEntry>((e) => ({
           seq: e.seq,
@@ -115,6 +118,15 @@ export class PgGameStore implements GameStore {
       });
     }
     return out;
+  }
+
+  async deleteTable(id: string): Promise<void> {
+    await this.d.transaction(async (tx) => {
+      await tx.delete(schema.completedHands).where(eq(schema.completedHands.tableId, id));
+      await tx.delete(schema.ledgerEntries).where(eq(schema.ledgerEntries.tableId, id));
+      await tx.delete(schema.tableSeats).where(eq(schema.tableSeats.tableId, id));
+      await tx.delete(schema.gameTables).where(eq(schema.gameTables.id, id));
+    });
   }
 
   async handHistory(tableId: string): Promise<HandArchive[]> {
