@@ -10,8 +10,8 @@ export default defineConfig({
     VitePWA({
       registerType: "autoUpdate",
       manifest: {
-        name: "Felt",
-        short_name: "Felt",
+        name: "Kig",
+        short_name: "Kig",
         description: "Private No-Limit Hold'em with friends",
         theme_color: "#000000",
         background_color: "#000000",

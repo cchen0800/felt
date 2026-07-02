@@ -1,7 +1,7 @@
 # Felt — Gameplay Critique Loop
 
 A **deterministic self-play harness** that fuzzes randomized full NLH cash-game
-hands through the real `@felt/engine`, asserts hard invariants after every
+hands through the real `@kig/engine`, asserts hard invariants after every
 action, and writes a critique report. It is a bug-finder for the poker core — it
 **reads** the engine and never changes game rules.
 

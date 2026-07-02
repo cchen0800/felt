@@ -12,8 +12,8 @@ import {
   type Card,
   type Contribution,
   type HandState,
-} from "@felt/engine";
-import { Table, type TableConfig } from "@felt/server/game/table";
+} from "@kig/engine";
+import { Table, type TableConfig } from "@kig/server/game/table";
 import { assignBots, type Bot } from "./bots";
 import {
   formatConsole,

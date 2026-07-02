@@ -6,7 +6,7 @@ import {
   type Action,
   type Contribution,
   type HandState,
-} from "@felt/engine";
+} from "@kig/engine";
 
 /**
  * The invariant checker. These are the properties a correct NLH engine must

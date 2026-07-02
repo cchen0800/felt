@@ -9,8 +9,8 @@ import {
   type Card,
   type HandState,
   type LegalActions,
-} from "@felt/engine";
-import type { LegalView, LobbyTableView as LobbyView, SeatView, SettleView, TableView } from "@felt/protocol";
+} from "@kig/engine";
+import type { LegalView, LobbyTableView as LobbyView, SeatView, SettleView, TableView } from "@kig/protocol";
 import { realClock, type Clock, type TimerHandle } from "./clock";
 import { InMemoryGameStore, type GameStore, type HandArchive, type TableSnapshot } from "./gameStore";
 import { SessionLedger, type Settlement } from "./ledger";
@@ -47,7 +47,7 @@ const maxBuyIn = (c: TableConfig): number => c.maxBuyIn ?? 1_000_000;
 
 /**
  * A single cash-game table: owns the seats, the money, the button, and the
- * current hand (a pure @felt/engine HandState). The server is authoritative —
+ * current hand (a pure @kig/engine HandState). The server is authoritative —
  * clients submit intents, this decides everything. `viewFor` is the ONE place a
  * per-seat state leaves the server, and it strips every other player's hole
  * cards (docs/PLAN.md §7.3).

@@ -1,4 +1,4 @@
-import type { Action, LegalActions } from "@felt/engine";
+import type { Action, LegalActions } from "@kig/engine";
 import type { Rng } from "./rng";
 
 /**

@@ -1,5 +1,5 @@
 {
-  "name": "@felt/server",
+  "name": "@kig/server",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -16,8 +16,8 @@
     "db:migrate": "drizzle-kit migrate"
   },
   "dependencies": {
-    "@felt/engine": "workspace:*",
-    "@felt/protocol": "workspace:*",
+    "@kig/engine": "workspace:*",
+    "@kig/protocol": "workspace:*",
     "@fastify/cookie": "^11.0.2",
     "@fastify/cors": "^10.0.1",
     "@fastify/static": "^8.0.3",

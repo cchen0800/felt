@@ -29,10 +29,10 @@ importers:
       '@fastify/websocket':
         specifier: ^11.0.1
         version: 11.2.0
-      '@felt/engine':
+      '@kig/engine':
         specifier: workspace:*
         version: link:../../packages/engine
-      '@felt/protocol':
+      '@kig/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
       dotenv:
@@ -78,7 +78,7 @@ importers:
 
   apps/web:
     dependencies:
-      '@felt/protocol':
+      '@kig/protocol':
         specifier: workspace:*
         version: link:../../packages/protocol
       framer-motion:
@@ -147,10 +147,10 @@ importers:
 
   tools/gameplay-loop:
     dependencies:
-      '@felt/engine':
+      '@kig/engine':
         specifier: workspace:*
         version: link:../../packages/engine
-      '@felt/server':
+      '@kig/server':
         specifier: workspace:*
         version: link:../../apps/server
     devDependencies:

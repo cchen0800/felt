@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createHand, FULL_DECK, type Card, type HandState } from "@felt/engine";
+import { createHand, FULL_DECK, type Card, type HandState } from "@kig/engine";
 import { checkActionLegal, checkState, type HandContext } from "./invariants";
 import { runSession, runTableSmoke, type SessionOptions } from "./run-session";
 

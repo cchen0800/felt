@@ -1,4 +1,4 @@
-import type { ClientMsg, CreateTable, GameAction, ServerMsg } from "@felt/protocol";
+import type { ClientMsg, CreateTable, GameAction, ServerMsg } from "@kig/protocol";
 import { useStore } from "./store";
 
 let ws: WebSocket | null = null;

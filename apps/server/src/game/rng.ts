@@ -1,5 +1,5 @@
 import { randomInt } from "node:crypto";
-import type { RandomInt } from "@felt/engine";
+import type { RandomInt } from "@kig/engine";
 
 /**
  * Production randomness lives HERE, in the orchestrator — never inside the pure

@@ -1,5 +1,5 @@
 {
-  "name": "@felt/web",
+  "name": "@kig/web",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -10,7 +10,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@felt/protocol": "workspace:*",
+    "@kig/protocol": "workspace:*",
     "framer-motion": "^11.11.17",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

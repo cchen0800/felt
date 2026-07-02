@@ -1,4 +1,4 @@
-import type { HandEvent } from "@felt/engine";
+import type { HandEvent } from "@kig/engine";
 import type { LedgerEntry } from "./ledger";
 import type { TableConfig } from "./table";
 

@@ -155,7 +155,7 @@ function TopBar({
           )}
         </AnimatePresence>
         <div style={{ display: "flex", alignItems: "baseline", gap: 9 }}>
-          <span style={{ fontSize: 23, fontWeight: 700, letterSpacing: -0.4, fontFamily: "var(--f-brand-font)", fontStyle: "var(--f-brand-style)", color: "var(--f-brand-color)" }}>Felt</span>
+          <span style={{ fontSize: 23, fontWeight: 700, letterSpacing: -0.4, fontFamily: "var(--f-brand-font)", fontStyle: "var(--f-brand-style)", color: "var(--f-brand-color)" }}>Kig</span>
           <AnimatePresence mode="wait">
             <motion.span key={tableLabel} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} style={{ fontSize: 11, color: "var(--f-faint)", fontFamily: "var(--f-num-font)", maxWidth: 140, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{tableLabel}</motion.span>
           </AnimatePresence>
@@ -203,7 +203,7 @@ function GateScreen() {
 
   return (
     <Gate>
-      <motion.div variants={itemV} style={{ fontSize: 46, fontWeight: 700, letterSpacing: -1.2, fontFamily: "var(--f-brand-font)", fontStyle: "var(--f-brand-style)", color: "var(--f-brand-color)" }}>Felt</motion.div>
+      <motion.div variants={itemV} style={{ fontSize: 46, fontWeight: 700, letterSpacing: -1.2, fontFamily: "var(--f-brand-font)", fontStyle: "var(--f-brand-style)", color: "var(--f-brand-color)" }}>Kig</motion.div>
       <motion.div variants={itemV} style={{ fontSize: 14, color: "var(--f-muted)", textAlign: "center", maxWidth: 250, lineHeight: 1.5, marginBottom: 2 }}>Private No-Limit Hold'em with friends.</motion.div>
       <motion.input variants={itemV} autoFocus value={name} placeholder="Your name" maxLength={24} onChange={(e) => setName(e.target.value)} style={input} />
       <motion.input variants={itemV} type="password" value={pw} placeholder="Table password" onChange={(e) => setPw(e.target.value)} onKeyDown={(e) => e.key === "Enter" && submit()} style={input} />
@@ -225,7 +225,7 @@ function NameGate() {
   const input: React.CSSProperties = { width: "100%", maxWidth: 300, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 16, color: "var(--f-ink)", padding: 16, fontSize: 16, textAlign: "center", outline: "none" };
   return (
     <Gate>
-      <motion.div variants={itemV} style={{ fontSize: 46, fontWeight: 700, letterSpacing: -1.2, fontFamily: "var(--f-brand-font)", fontStyle: "var(--f-brand-style)", color: "var(--f-brand-color)" }}>Felt</motion.div>
+      <motion.div variants={itemV} style={{ fontSize: 46, fontWeight: 700, letterSpacing: -1.2, fontFamily: "var(--f-brand-font)", fontStyle: "var(--f-brand-style)", color: "var(--f-brand-color)" }}>Kig</motion.div>
       <motion.input variants={itemV} autoFocus value={value} placeholder="Your name" maxLength={24} onChange={(e) => setValue(e.target.value)} onKeyDown={(e) => e.key === "Enter" && go()} style={input} />
       <motion.div variants={itemV} style={{ width: "100%", maxWidth: 300 }}>
         <PrimaryBtn label="Enter lobby →" onClick={go} />

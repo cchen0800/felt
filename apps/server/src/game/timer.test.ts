@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { FULL_DECK, type Card } from "@felt/engine";
+import { FULL_DECK, type Card } from "@kig/engine";
 import type { Clock, TimerHandle } from "./clock";
 import { Table } from "./table";
 

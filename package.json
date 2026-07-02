@@ -1,18 +1,18 @@
 {
-  "name": "felt",
+  "name": "kig",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@9.15.0",
   "engines": { "node": ">=22" },
   "scripts": {
-    "dev": "pnpm --filter @felt/server dev",
-    "dev:web": "pnpm --filter @felt/web dev",
-    "build": "pnpm -r --filter @felt/web build",
+    "dev": "pnpm --filter @kig/server dev",
+    "dev:web": "pnpm --filter @kig/web dev",
+    "build": "pnpm -r --filter @kig/web build",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
-    "felt:gameplay-loop": "pnpm --filter @felt/gameplay-loop loop",
-    "db:generate": "pnpm --filter @felt/server db:generate",
-    "db:migrate": "pnpm --filter @felt/server db:migrate"
+    "felt:gameplay-loop": "pnpm --filter @kig/gameplay-loop loop",
+    "db:generate": "pnpm --filter @kig/server db:generate",
+    "db:migrate": "pnpm --filter @kig/server db:migrate"
   },
   "devDependencies": {
     "@types/node": "^22.9.0",

@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { LobbyTableView, TableView } from "@felt/protocol";
+import type { LobbyTableView, TableView } from "@kig/protocol";
 
 export type Status = "connecting" | "online" | "offline";
 /** Which screen: the lobby (table list) or a specific table. */

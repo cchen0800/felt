@@ -1,5 +1,5 @@
 {
-  "name": "@felt/gameplay-loop",
+  "name": "@kig/gameplay-loop",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -10,8 +10,8 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@felt/engine": "workspace:*",
-    "@felt/server": "workspace:*"
+    "@kig/engine": "workspace:*",
+    "@kig/server": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^22.9.0",

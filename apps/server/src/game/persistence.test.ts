@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { FULL_DECK, type Card } from "@felt/engine";
+import { FULL_DECK, type Card } from "@kig/engine";
 import { InMemoryGameStore, type GameStore, type HandArchive, type TableSnapshot } from "./gameStore";
 import { PgGameStore } from "./pgGameStore";
 import { TableRegistry } from "./table";

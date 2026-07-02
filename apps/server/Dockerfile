@@ -10,7 +10,7 @@ COPY packages/protocol/package.json ./packages/protocol/
 COPY packages/engine/package.json ./packages/engine/
 COPY apps/server/package.json ./apps/server/
 
-RUN pnpm install --frozen-lockfile --filter @felt/server...
+RUN pnpm install --frozen-lockfile --filter @kig/server...
 
 # Source.
 COPY packages ./packages

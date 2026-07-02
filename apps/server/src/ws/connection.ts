@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { WebSocket } from "ws";
-import { ClientMsg, type ClientMsg as TClientMsg, type ServerMsg } from "@felt/protocol";
-import type { Action } from "@felt/engine";
+import { ClientMsg, type ClientMsg as TClientMsg, type ServerMsg } from "@kig/protocol";
+import type { Action } from "@kig/engine";
 import { SESSION_COOKIE, type AuthService } from "../auth";
 import { GATE_COOKIE, gateEnabled, verifyGate } from "../auth/gate";
 import type { TableRegistry } from "../game/table";

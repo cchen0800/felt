@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 /**
- * @felt/protocol — the single source of truth for every message on the wire.
+ * @kig/protocol — the single source of truth for every message on the wire.
  * Both server and web import these Zod schemas, so a mismatch is a compile
  * error and every inbound frame is validated at the edge before the engine
  * ever sees it.

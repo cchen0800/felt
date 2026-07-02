@@ -10,7 +10,7 @@ export const env = {
   SERVER_ORIGIN: process.env.SERVER_ORIGIN ?? "http://localhost:3000",
   DATABASE_URL: process.env.DATABASE_URL ?? "",
   RESEND_API_KEY: process.env.RESEND_API_KEY ?? "",
-  MAIL_FROM: process.env.MAIL_FROM ?? "login@felt.leveragedxlabs.com",
+  MAIL_FROM: process.env.MAIL_FROM ?? "login@kig.leveragedxlabs.com",
   // Shared table password (in-app gate). When set, the gate is enforced on the
   // WebSocket. Empty in dev = no gate.
   APP_PASSWORD: process.env.APP_PASSWORD ?? "",

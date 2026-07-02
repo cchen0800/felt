@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useSpring, useTransform } from "framer-motion";
-import type { LobbyTableView, SeatView, TableView } from "@felt/protocol";
+import type { LobbyTableView, SeatView, TableView } from "@kig/protocol";
 import { act, createTable, joinTable, leave, sit, startHand, topUp } from "./socket";
 import { useStore } from "./store";
 import { dockV, itemV, snappy, soft, staggerV, tap } from "./motion";
@@ -243,7 +243,7 @@ function Felt({ desktop }: { desktop: boolean }) {
     <div style={{ position: "absolute", ...inset, borderRadius: radius, background: "var(--f-felt-bg)", border: desktop ? "2px solid var(--f-felt-border)" : "1px solid var(--f-felt-border)", boxShadow: desktop ? "inset 0 14px 70px rgba(0,0,0,.32), 0 30px 70px -24px rgba(0,0,0,.4)" : "inset 0 10px 46px rgba(0,0,0,.34)", zIndex: 0, pointerEvents: "none" }}>
       <div style={{ position: "absolute", inset: desktop ? 20 : 16, borderRadius: radius, border: "1px solid var(--f-felt-inner)" }} />
       <div style={{ position: "absolute", top: desktop ? "62%" : "33%", left: 0, right: 0, textAlign: "center", fontFamily: "var(--f-brand-font)", fontStyle: "var(--f-brand-style)", fontSize: desktop ? 44 : 34, fontWeight: 700, letterSpacing: 1, color: "var(--f-felt-logo)" }}>
-        Felt
+        Kig
       </div>
     </div>
   );

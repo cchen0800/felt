@@ -3,20 +3,20 @@
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>com.chris.felt</string>
+  <string>com.chris.kig</string>
   <key>ProgramArguments</key>
   <array>
-    <string>/Users/chris/apps/felt/app/deploy/run.sh</string>
+    <string>/Users/chris/apps/kig/app/deploy/run.sh</string>
   </array>
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
   <true/>
   <key>WorkingDirectory</key>
-  <string>/Users/chris/apps/felt/app</string>
+  <string>/Users/chris/apps/kig/app</string>
   <key>StandardOutPath</key>
-  <string>/Users/chris/apps/felt/felt.log</string>
+  <string>/Users/chris/apps/kig/kig.log</string>
   <key>StandardErrorPath</key>
-  <string>/Users/chris/apps/felt/felt.log</string>
+  <string>/Users/chris/apps/kig/kig.log</string>
 </dict>
 </plist>

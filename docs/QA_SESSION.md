@@ -1,7 +1,7 @@
 # Felt — QA Session Log
 
 Living document. Exploratory QA driving the **live** deployment
-(`https://felt.leveragedxlabs.com`) through Chrome, like a real player. Updated
+(`https://kig.leveragedxlabs.com`) through Chrome, like a real player. Updated
 continuously.
 
 ## Method / environment
@@ -10,7 +10,7 @@ continuously.
   setting `localStorage` (`felt.userId` / `felt.name`) per tab *before* it loads
   (the app reads them once at init; reconnects use the in-memory id). All betting
   actions are performed via the UI, never via raw sockets.
-- **Server restarts** (durability tests only): `launchctl kickstart -k gui/$(id -u)/com.chris.felt` on the Mini.
+- **Server restarts** (durability tests only): `launchctl kickstart -k gui/$(id -u)/com.chris.kig` on the Mini.
 - Backend just shipped: Postgres durability (v1) active; 74 tests green.
 
 ## Production readiness (running verdict)
@@ -41,7 +41,7 @@ continuously.
 ### Priority 4 (split pots / odd chips) — partial
 - Not hit live (deck is server-random; can't force a tie via the UI). The relevant
   risk is **U5** (multi-winner banner). Engine odd-chip/split logic is covered by the
-  existing `@felt/engine` unit tests (clockwise-from-button odd chip). Will flag if a
+  existing `@kig/engine` unit tests (clockwise-from-button odd chip). Will flag if a
   live split occurs.
 
 ---

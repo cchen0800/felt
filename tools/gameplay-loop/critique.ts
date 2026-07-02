@@ -1,5 +1,5 @@
 import { writeFileSync } from "node:fs";
-import type { HandEvent } from "@felt/engine";
+import type { HandEvent } from "@kig/engine";
 
 /**
  * Aggregation + the GAMEPLAY_LOOP_REPORT.md writer. This module turns a raw run
@@ -133,7 +133,7 @@ function reproBlock(record: HandRecord, failingStep: number): string {
     "```ts",
     "// Minimized deterministic repro (engine-only, no RNG). Paste into a *.test.ts.",
     'import { describe, it, expect } from "vitest";',
-    'import { createHand, applyAction, type Card, type Action } from "@felt/engine";',
+    'import { createHand, applyAction, type Card, type Action } from "@kig/engine";',
     "",
     `describe("regression: hand ${record.handNo} (seed repro)", () => {`,
     `  it("keeps invariants through the failing action", () => {`,

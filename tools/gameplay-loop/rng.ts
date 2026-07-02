@@ -1,4 +1,4 @@
-import type { RandomInt } from "@felt/engine";
+import type { RandomInt } from "@kig/engine";
 
 /**
  * A tiny seeded PRNG (mulberry32 core, the same algorithm the engine ships for
@@ -53,6 +53,6 @@ export class Rng {
     return this.float() < p;
   }
 
-  /** Adapter for `@felt/engine`'s `shuffle(deck, RandomInt)`. */
+  /** Adapter for `@kig/engine`'s `shuffle(deck, RandomInt)`. */
   readonly randomInt: RandomInt = (maxExclusive: number) => this.int(maxExclusive);
 }

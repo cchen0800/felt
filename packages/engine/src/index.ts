@@ -1,5 +1,5 @@
 /**
- * @felt/engine — the pure, deterministic No-Limit Hold'em core.
+ * @kig/engine — the pure, deterministic No-Limit Hold'em core.
  *
  * The whole design (docs/PLAN.md §6) hinges on this package being a pure
  * reducer with ZERO I/O: `reduce(state, event) -> { state, effects }`.
