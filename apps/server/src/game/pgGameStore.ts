@@ -27,6 +27,10 @@ export class PgGameStore implements GameStore {
           buttonSeat: snap.buttonSeat,
           handNo: snap.handNo,
           lastHandNo: snap.lastHandNo,
+          startedTs: snap.startedTs,
+          biggestPot: snap.biggestPot,
+          autoDeal: snap.autoDeal ?? false,
+          paused: snap.paused ?? false,
           updatedAt: new Date(),
         })
         .onConflictDoUpdate({
@@ -37,6 +41,10 @@ export class PgGameStore implements GameStore {
             buttonSeat: snap.buttonSeat,
             handNo: snap.handNo,
             lastHandNo: snap.lastHandNo,
+            startedTs: snap.startedTs,
+            biggestPot: snap.biggestPot,
+            autoDeal: snap.autoDeal ?? false,
+            paused: snap.paused ?? false,
             updatedAt: new Date(),
           },
         });
@@ -108,6 +116,10 @@ export class PgGameStore implements GameStore {
         buttonSeat: t.buttonSeat,
         handNo: t.handNo,
         lastHandNo: t.lastHandNo ?? null,
+        startedTs: t.startedTs ?? undefined,
+        biggestPot: t.biggestPot ?? undefined,
+        autoDeal: t.autoDeal ?? false,
+        paused: t.paused ?? false,
         seats: seats.map((s) => ({ seatNo: s.seatNo, userId: s.userId, name: s.name, stack: s.stack })),
         ledger: ledger.map<LedgerEntry>((e) => ({
           seq: e.seq,

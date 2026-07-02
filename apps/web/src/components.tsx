@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useSpring, useTransform } from "framer-motion";
 import { BOT_STYLE_META, type BotStyle, type LobbyTableView, type SeatView, type TableView } from "@kig/protocol";
-import { act, addBot, createTable, deleteTable, joinTable, lastHand, leave, removeBot, sit, startHand, topUp } from "./socket";
+import { act, addBot, createTable, deleteTable, joinTable, lastHand, leave, removeBot, setAutoDeal, setPaused, sit, startHand, topUp } from "./socket";
 import { useStore } from "./store";
 import { betTrayRowV, betTrayV, dockV, itemV, quick, snappy, soft, staggerV, tap } from "./motion";
 import { THEMES, type ThemeId } from "./themes";
@@ -452,118 +452,45 @@ export function OvalTable({ view, desktop = false }: { view: TableView; desktop?
  * the table. Only rendered between hands — the server rejects both mid-hand.
  * A busted player (stack 0) uses this to buy back in.
  */
-function SeatControls({ view }: { view: TableView }) {
+function SeatControls({ view, desktop = false }: { view: TableView; desktop?: boolean }) {
   const you = view.seats.find((s) => s.isYou);
-  const [amt, setAmt] = useState(() => view.bigBlind * 100); // default a ~100-BB top-up (cents)
-  const num = useMoneyInput(amt, setAmt, 1, 1_000_000); // server caps a top-up at 1,000,000 cents
+  const [rebuy, setRebuy] = useState(false);
   if (view.youSeat === null || !you) return null;
   const busted = you.stack <= 0;
-  const box: React.CSSProperties = { background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 12, color: "var(--f-ink)" };
+  const box: React.CSSProperties = { background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 12, color: "var(--f-ink)", padding: "10px 18px", fontSize: 13, fontWeight: 600, cursor: "pointer" };
   return (
-    <div style={{ display: "flex", gap: 8, marginTop: 12, justifyContent: "center", alignItems: "center", flexWrap: "wrap" }}>
-      <div style={{ ...box, display: "flex", alignItems: "center", width: 88 }}>
-        <span style={{ paddingLeft: 10, color: "var(--f-faint)", fontSize: 13, fontFamily: "var(--f-num-font)" }}>$</span>
-        <input
-          {...num}
-          aria-label="Rebuy amount"
-          style={{ flex: 1, minWidth: 0, background: "transparent", border: "none", padding: "9px 8px 9px 3px", fontSize: 13, fontFamily: "var(--f-num-font)", color: "var(--f-ink)", outline: "none" }}
-        />
+    <>
+      <div style={{ display: "flex", gap: 8, marginTop: 12, justifyContent: "center", alignItems: "center" }}>
+        <motion.button whileTap={tap} onClick={() => setRebuy(true)} style={{ ...box, fontWeight: 700, color: busted ? "var(--f-accent)" : "var(--f-ink)", borderColor: busted ? "var(--f-accent)" : "var(--f-surface-border)" }}>
+          {busted ? "Rebuy" : "Add chips"}
+        </motion.button>
+        <motion.button whileTap={tap} onClick={() => leave()} style={{ ...box, color: "var(--f-muted)" }}>
+          Leave
+        </motion.button>
       </div>
-      <motion.button whileTap={tap} onClick={() => topUp(amt)} style={{ ...box, padding: "9px 16px", fontSize: 13, fontWeight: 700, cursor: "pointer", color: busted ? "var(--f-accent)" : "var(--f-ink)", borderColor: busted ? "var(--f-accent)" : "var(--f-surface-border)" }}>
-        {busted ? "Rebuy" : "Add"} {usd(amt)}
-      </motion.button>
-      <motion.button whileTap={tap} onClick={() => leave()} style={{ ...box, padding: "9px 16px", fontSize: 13, fontWeight: 600, cursor: "pointer", color: "var(--f-muted)" }}>
-        Leave
-      </motion.button>
-    </div>
+      <AnimatePresence>{rebuy && <RebuyOverlay view={view} desktop={desktop} onClose={() => setRebuy(false)} />}</AnimatePresence>
+    </>
   );
 }
 
 /**
- * Host-only bot manager, shown between hands. Lists the seated bots (each
- * removable) and — behind an "Add bot" toggle — the four styles, which drop a
- * fresh bot into the lowest free seat. Add/remove are server-guarded to between
- * hands, so this only renders in the waiting / complete dock states.
+ * Between-hands link from the dock into the full Host controls screen (deal /
+ * pause / auto-deal, the roster + add/remove bots, and close-&-settle all live
+ * there now). Host-only.
  */
-function BotBar({ view }: { view: TableView }) {
-  const [open, setOpen] = useState(false);
-  if (!view.isHost) return null;
-  const bots = view.seats.filter((s) => s.isBot);
-  const occupied = new Set(view.seats.map((s) => s.seatNo));
-  const freeSeat = Array.from({ length: view.maxSeats }, (_, i) => i).find((n) => !occupied.has(n));
-  const canAdd = freeSeat !== undefined;
-  // A full-ish default stack, clamped to the table's buy-in bounds (server re-clamps).
-  const buyIn = Math.min(view.maxBuyIn, Math.max(view.minBuyIn, view.bigBlind * 100));
-  if (!canAdd && bots.length === 0) return null; // nothing to manage on a full human table
-
-  return (
-    <div style={{ marginTop: 14, borderTop: "1px solid var(--f-surface-border)", paddingTop: 12 }}>
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-        <span style={{ fontSize: 11, color: "var(--f-faint)", fontWeight: 700, letterSpacing: 0.5 }}>
-          BOTS · {bots.length} seated
-        </span>
-        {canAdd && (
-          <motion.button whileTap={tap} onClick={() => setOpen((o) => !o)} style={{ padding: "6px 12px", borderRadius: 10, background: open ? "var(--f-surface)" : "var(--f-acting-bg)", border: open ? "1px solid var(--f-surface-border)" : "var(--f-acting-border)", color: open ? "var(--f-muted)" : "var(--f-accent)", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>
-            {open ? "Done" : "+ Add bot"}
-          </motion.button>
-        )}
-      </div>
-
-      {bots.length > 0 && (
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
-          {bots.map((b) => (
-            <motion.button key={b.seatNo} layout whileTap={tap} onClick={() => removeBot(b.seatNo)} title="Remove bot" style={{ display: "flex", alignItems: "center", gap: 6, padding: "5px 10px", borderRadius: 99, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", color: "var(--f-ink)", fontSize: 12, fontWeight: 600, cursor: "pointer" }}>
-              {b.name} <span style={{ color: "var(--f-muted)", fontSize: 15, lineHeight: 1 }}>×</span>
-            </motion.button>
-          ))}
-        </div>
-      )}
-
-      <AnimatePresence>
-        {open && canAdd && (
-          <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} style={{ overflow: "hidden" }}>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 7, marginTop: 10 }}>
-              {BOT_STYLE_META.map((m) => (
-                // Close the tray on add: the freed-seat number is a per-render
-                // closure, so requiring a reopen for the next bot guarantees the
-                // updated roster (and a fresh free seat) before the following add
-                // — no double-add into a stale seat ("seat taken").
-                <motion.button key={m.id} whileTap={tap} title={m.blurb} onClick={() => { addBot(freeSeat, m.id, buyIn); setOpen(false); }} style={{ padding: "8px 11px", borderRadius: 10, background: "transparent", border: "1px solid var(--f-surface-border)", color: "var(--f-ink)", fontSize: 12, fontWeight: 600, cursor: "pointer" }}>
-                  + {m.label}
-                </motion.button>
-              ))}
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </div>
-  );
-}
-
-/**
- * Host-only, destructive: permanently close the table (everyone is returned to
- * the lobby, the session's chips/ledger are gone). Two-tap confirm so it can't be
- * fired by accident; the arm state resets itself after a few seconds.
- */
-function CloseTableButton() {
-  const [armed, setArmed] = useState(false);
-  useEffect(() => {
-    if (!armed) return;
-    const id = setTimeout(() => setArmed(false), 3500);
-    return () => clearTimeout(id);
-  }, [armed]);
+function HostControlsLink({ onClick }: { onClick: () => void }) {
   return (
     <motion.button
       whileTap={tap}
-      onClick={() => (armed ? deleteTable() : setArmed(true))}
-      style={{ marginTop: 12, width: "100%", padding: "10px 0", borderRadius: 12, background: armed ? "rgba(226,114,107,.08)" : "transparent", border: `1px solid ${armed ? "#e2726b" : "var(--f-surface-border)"}`, color: armed ? "#e2726b" : "var(--f-faint)", fontSize: 13, fontWeight: 600, cursor: "pointer", transition: "color .15s ease, border-color .15s ease" }}
+      onClick={onClick}
+      style={{ marginTop: 12, width: "100%", padding: "11px 0", borderRadius: 12, background: "transparent", border: "1px solid var(--f-surface-border)", color: "var(--f-muted)", fontSize: 13, fontWeight: 600, cursor: "pointer" }}
     >
-      {armed ? "Tap again to close this table for everyone" : "Close table"}
+      Host controls →
     </motion.button>
   );
 }
 
-export function Dock({ view, onSettle }: { view: TableView; onSettle?: () => void }) {
+export function Dock({ view, onSettle, onSummary, onHost, desktop = false }: { view: TableView; onSettle?: () => void; onSummary?: () => void; onHost?: () => void; desktop?: boolean }) {
   const [raising, setRaising] = useState(false);
   const [amt, setAmt] = useState(0);
   // Guard against a double-tap on "Bet" bleeding straight into the confirm tap:
@@ -621,7 +548,7 @@ export function Dock({ view, onSettle }: { view: TableView; onSettle?: () => voi
         {view.sessionEnded ? (
           <>
             <div style={{ textAlign: "center", fontSize: 12, color: "var(--f-accent)", fontWeight: 700, letterSpacing: 0.5, marginBottom: 10 }}>THAT WAS THE LAST HAND</div>
-            <PrimaryBtn label="Settle up" onClick={() => onSettle?.()} />
+            <PrimaryBtn label="See results →" onClick={() => onSummary?.()} />
           </>
         ) : (
           view.isHost &&
@@ -631,9 +558,8 @@ export function Dock({ view, onSettle }: { view: TableView; onSettle?: () => voi
             <div style={{ textAlign: "center", fontSize: 13, color: "var(--f-faint)", padding: "4px 0" }}>Need 2 players with chips to deal.</div>
           ))
         )}
-        <SeatControls view={view} />
-        {!view.sessionEnded && <BotBar view={view} />}
-        {view.isHost && <CloseTableButton />}
+        <SeatControls view={view} desktop={desktop} />
+        {view.isHost && !view.sessionEnded && <HostControlsLink onClick={() => onHost?.()} />}
       </DockWrap>
     );
   }
@@ -650,9 +576,8 @@ export function Dock({ view, onSettle }: { view: TableView; onSettle?: () => voi
           </div>
         )}
         {/* Rebuy / leave are only safe between hands (server blocks them mid-hand). */}
-        {view.phase === "waiting" && <SeatControls view={view} />}
-        {view.phase === "waiting" && <BotBar view={view} />}
-        {view.phase === "waiting" && view.isHost && <CloseTableButton />}
+        {view.phase === "waiting" && <SeatControls view={view} desktop={desktop} />}
+        {view.phase === "waiting" && view.isHost && !view.sessionEnded && <HostControlsLink onClick={() => onHost?.()} />}
       </DockWrap>
     );
   }
@@ -786,61 +711,185 @@ function RaiseTray({
   );
 }
 
-// ---------------- seat picker ----------------
+// ---------------- buy-in / rebuy ----------------
 
-export function SeatPicker({ view, desktop = false }: { view: TableView; desktop?: boolean }) {
-  const clampBuyIn = (v: number) => Math.max(view.minBuyIn, Math.min(view.maxBuyIn, v));
-  const [buyIn, setBuyIn] = useState(() => clampBuyIn(view.bigBlind * 100)); // a ~100-BB buy-in (cents)
-  const num = useMoneyInput(buyIn, setBuyIn, view.minBuyIn, view.maxBuyIn);
-  const cx = 50;
-  const cy = desktop ? 50 : 46;
-  const rx = desktop ? 42 : 54;
-  const ry = desktop ? 44 : 48;
+/** The lowest unoccupied seat, or null when the table is full. */
+function lowestFreeSeat(view: TableView): number | null {
+  const occ = new Set(view.seats.map((s) => s.seatNo));
+  for (let i = 0; i < view.maxSeats; i++) if (!occ.has(i)) return i;
+  return null;
+}
+
+/**
+ * The buy-in / rebuy controls: a −/＋ stepper (± one big blind), a range track,
+ * quick presets, and the confirm button. Shared by the sit screen (`SeatPicker`)
+ * and the between-hands rebuy overlay. Amounts are in cents, clamped to the
+ * table's buy-in bounds; "sit" drops you into the lowest free seat.
+ */
+function BuyInPanel({ view, mode, onDone, grabber = false }: { view: TableView; mode: "sit" | "rebuy"; onDone?: () => void; grabber?: boolean }) {
+  const you = view.seats.find((s) => s.isYou);
+  const min = view.minBuyIn;
+  const max = view.maxBuyIn;
+  const step = Math.max(1, view.bigBlind);
+  const clamp = (c: number) => Math.max(min, Math.min(max, c));
+  const [amt, setAmt] = useState(() => clamp(view.bigBlind * 100)); // ~100 BB by default
+  const deep = Math.round(amt / Math.max(1, view.bigBlind));
+  const pct = max > min ? ((amt - min) / (max - min)) * 100 : 100;
+  const seat = mode === "sit" ? lowestFreeSeat(view) : you?.seatNo ?? null;
+
+  const p1 = clamp(min + Math.round((max - min) / 3 / step) * step);
+  const p2 = clamp(min + Math.round((2 * (max - min)) / 3 / step) * step);
+  const presets: { label: string; value: number }[] = [
+    { label: "Min", value: min },
+    { label: usd(p1), value: p1 },
+    { label: usd(p2), value: p2 },
+    { label: "Max", value: max },
+  ];
+  const chipStyle = (active: boolean): React.CSSProperties => ({
+    flex: 1,
+    padding: "9px 0",
+    borderRadius: 10,
+    cursor: "pointer",
+    fontFamily: "inherit",
+    fontSize: 12.5,
+    fontWeight: 600,
+    border: active ? "1px solid transparent" : "1px solid var(--f-surface-border)",
+    background: active ? "var(--f-accent)" : "transparent",
+    color: active ? "var(--f-accent-ink)" : "var(--f-ink)",
+  });
+  const stepBtn: React.CSSProperties = { width: 46, height: 46, borderRadius: 14, border: "1px solid var(--f-surface-border)", background: "var(--f-surface)", color: "var(--f-ink)", fontSize: 24, fontWeight: 600, cursor: "pointer", lineHeight: 1 };
+
+  const confirm = () => {
+    if (mode === "sit") {
+      if (seat !== null) sit(seat, amt);
+    } else {
+      topUp(amt);
+      onDone?.();
+    }
+  };
+  const canConfirm = mode === "rebuy" ? amt > 0 : seat !== null;
+
   return (
-    <div style={{ flex: 1, position: "relative", zIndex: 2, display: "flex", flexDirection: "column" }}>
-      <div style={{ flex: 1, position: "relative" }}>
-        <Felt desktop={desktop} />
-        <div style={{ position: "absolute", inset: 0, zIndex: 1 }}>
-          {Array.from({ length: view.maxSeats }, (_, seatNo) => {
-            const a = ((90 + seatNo * (360 / view.maxSeats)) * Math.PI) / 180;
-            const pos: React.CSSProperties = { position: "absolute", left: `${cx + rx * Math.cos(a)}%`, top: `${cy + ry * Math.sin(a)}%`, transform: "translate(-50%,-50%)" };
-            const occ = view.seats.find((s) => s.seatNo === seatNo);
-            if (occ) return <div key={seatNo} style={pos}><SeatPod s={occ} /></div>;
-            return (
-              <motion.button
-                key={seatNo}
-                initial={{ opacity: 0, scale: 0.5 }}
-                animate={{ opacity: 1, scale: 1 }}
-                transition={{ ...soft, delay: seatNo * 0.04 }}
-                whileHover={{ scale: 1.08 }}
-                whileTap={{ scale: 0.92 }}
-                onClick={() => sit(seatNo, clampBuyIn(buyIn))}
-                style={{ ...pos, transform: undefined, x: "-50%", y: "-50%", background: "none", border: "none", cursor: "pointer", display: "flex", flexDirection: "column", alignItems: "center", gap: 6 }}
-              >
-                <div style={{ width: 46, height: 46, borderRadius: 99, border: "1.5px dashed var(--f-slot-border)", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--f-muted)", fontSize: 22 }}>+</div>
-                <div style={{ fontSize: 10, color: "var(--f-muted)", fontWeight: 600 }}>Seat {seatNo + 1}</div>
-              </motion.button>
-            );
-          })}
+    <>
+      {grabber && <div style={{ width: 38, height: 4, borderRadius: 999, background: "var(--f-surface-border)", margin: "0 auto 2px" }} />}
+      <div>
+        <div style={{ fontSize: 19, fontWeight: 800, letterSpacing: -0.3 }}>{mode === "rebuy" ? "Add chips" : "Buy in"}</div>
+        <div style={{ fontSize: 12.5, color: "var(--f-muted)", marginTop: 3 }}>
+          {view.name} · <span style={{ fontFamily: "var(--f-num-font)" }}>{usd(view.smallBlind)} / {usd(view.bigBlind)}</span> blinds
         </div>
       </div>
-      <motion.div variants={dockV} initial="initial" animate="animate" style={{ padding: "16px 16px 26px", background: "var(--f-dock-fade)" }}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            <span style={{ fontSize: 13, color: "var(--f-faint)" }}>Buy-in</span>
-            <div style={{ display: "flex", alignItems: "center", width: 104, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 11 }}>
-              <span style={{ paddingLeft: 11, color: "var(--f-faint)", fontSize: 14, fontFamily: "var(--f-num-font)" }}>$</span>
-              <input
-                {...num}
-                aria-label="Buy-in amount"
-                style={{ flex: 1, minWidth: 0, background: "transparent", border: "none", color: "var(--f-ink)", padding: "9px 11px 9px 3px", fontSize: 14, fontFamily: "var(--f-num-font)", outline: "none" }}
-              />
-            </div>
-          </div>
-          <div style={{ fontSize: 12, color: "var(--f-muted)", fontWeight: 600, textAlign: "right" }}>
-            {usd(view.minBuyIn)}–{usd(view.maxBuyIn)} · tap a seat
-          </div>
+
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 14 }}>
+        <motion.button whileTap={tap} onClick={() => setAmt((a) => clamp(a - step))} style={stepBtn} aria-label="Less">−</motion.button>
+        <div style={{ textAlign: "center" }}>
+          <div style={{ fontFamily: "var(--f-num-font)", fontSize: 42, fontWeight: 700, color: "var(--f-accent)", lineHeight: 1 }}>{usd(amt)}</div>
+          <div style={{ fontSize: 11.5, color: "var(--f-faint)", marginTop: 4 }}>{deep} BB deep</div>
         </div>
+        <motion.button whileTap={tap} onClick={() => setAmt((a) => clamp(a + step))} style={stepBtn} aria-label="More">＋</motion.button>
+      </div>
+
+      <div style={{ height: 6, borderRadius: 999, background: "var(--f-track)", overflow: "hidden" }}>
+        <div style={{ height: "100%", borderRadius: 999, background: "var(--f-track-fill)", width: `${pct}%` }} />
+      </div>
+      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 10.5, color: "var(--f-faint)", marginTop: -6 }}>
+        <span>min {usd(min)}</span>
+        <span>max {usd(max)}</span>
+      </div>
+
+      <div style={{ display: "flex", gap: 8 }}>
+        {presets.map((p, i) => (
+          <motion.button key={i} whileTap={tap} onClick={() => setAmt(clamp(p.value))} style={chipStyle(amt === p.value)}>
+            {p.label}
+          </motion.button>
+        ))}
+      </div>
+
+      {mode === "rebuy" && you && (
+        <div style={{ display: "flex", alignItems: "center", gap: 9, fontSize: 12, color: "var(--f-muted)", background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 12, padding: "11px 13px" }}>
+          <span style={{ color: "var(--f-faint)" }}>Rebuy</span> Current stack <b style={{ fontFamily: "var(--f-num-font)", color: "var(--f-ink)" }}>{usd(you.stack)}</b> — this tops you back up.
+        </div>
+      )}
+
+      <motion.button
+        whileTap={canConfirm ? tap : undefined}
+        disabled={!canConfirm}
+        onClick={confirm}
+        style={{ width: "100%", padding: "16px 0", borderRadius: 14, border: "none", cursor: canConfirm ? "pointer" : "default", fontFamily: "inherit", fontSize: 15, fontWeight: 700, background: "var(--f-primary)", color: "var(--f-primary-ink)", boxShadow: "var(--f-primary-shadow)", opacity: canConfirm ? 1 : 0.5 }}
+      >
+        {mode === "rebuy" ? `Add ${usd(amt)}` : seat !== null ? `Sit down with ${usd(amt)}` : "Table full"}
+      </motion.button>
+    </>
+  );
+}
+
+/** A faint felt oval behind the mobile buy-in sheet — the table you're joining. */
+function FeltHint() {
+  return (
+    <div style={{ position: "absolute", inset: 0, display: "flex", alignItems: "flex-start", justifyContent: "center", paddingTop: 70, opacity: 0.5, pointerEvents: "none" }}>
+      <div style={{ width: 300, height: 190, borderRadius: "50%", background: "var(--f-felt-bg)", border: "1.5px solid var(--f-felt-border)" }} />
+    </div>
+  );
+}
+
+/** Sit down: the buy-in as a bottom sheet (mobile) or a modal over the live felt
+ *  (desktop). Rendered when you're watching a table without a seat. */
+export function SeatPicker({ view, desktop = false }: { view: TableView; desktop?: boolean }) {
+  if (desktop) {
+    return (
+      <div style={{ flex: 1, position: "relative", zIndex: 2, display: "flex", flexDirection: "column" }}>
+        <OvalTable view={view} desktop />
+        <div style={{ position: "absolute", inset: 0, background: "rgba(0,0,0,.5)", zIndex: 3 }} />
+        <motion.div
+          initial={{ opacity: 0, y: 12, scale: 0.98 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          transition={snappy}
+          style={{ position: "absolute", top: "50%", left: "50%", transform: "translate(-50%,-50%)", width: 430, maxWidth: "calc(100% - 32px)", zIndex: 4, background: "var(--f-elevated)", border: "1px solid var(--f-surface-border)", borderRadius: 22, padding: "28px 30px", display: "flex", flexDirection: "column", gap: 17, boxShadow: "0 30px 70px rgba(0,0,0,.5)" }}
+        >
+          <BuyInPanel view={view} mode="sit" />
+        </motion.div>
+      </div>
+    );
+  }
+  return (
+    <div style={{ flex: 1, position: "relative", zIndex: 2, display: "flex", flexDirection: "column" }}>
+      <FeltHint />
+      <motion.div
+        variants={dockV}
+        initial="initial"
+        animate="animate"
+        style={{ marginTop: "auto", position: "relative", background: "var(--f-elevated)", borderTop: "1px solid var(--f-surface-border)", borderRadius: "26px 26px 0 0", padding: "20px 22px calc(30px + env(safe-area-inset-bottom))", display: "flex", flexDirection: "column", gap: 16, boxShadow: "0 -18px 40px rgba(0,0,0,.35)" }}
+      >
+        <BuyInPanel view={view} mode="sit" grabber />
+      </motion.div>
+    </div>
+  );
+}
+
+/** Between-hands rebuy/top-up as an overlay over the table (mobile sheet / desktop modal). */
+export function RebuyOverlay({ view, desktop = false, onClose }: { view: TableView; desktop?: boolean; onClose: () => void }) {
+  return (
+    <div style={{ position: "fixed", inset: 0, zIndex: 40, display: "flex", flexDirection: "column", justifyContent: desktop ? "center" : "flex-end" }}>
+      <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={onClose} style={{ position: "absolute", inset: 0, background: "rgba(0,0,0,.55)" }} />
+      <motion.div
+        initial={desktop ? { opacity: 0, scale: 0.98, y: 10 } : { y: "100%" }}
+        animate={desktop ? { opacity: 1, scale: 1, y: 0 } : { y: 0 }}
+        exit={desktop ? { opacity: 0, scale: 0.98 } : { y: "100%" }}
+        transition={snappy}
+        style={{
+          position: "relative",
+          zIndex: 1,
+          ...(desktop
+            ? { width: 430, maxWidth: "calc(100% - 32px)", margin: "0 auto", borderRadius: 22, border: "1px solid var(--f-surface-border)" }
+            : { borderRadius: "26px 26px 0 0", borderTop: "1px solid var(--f-surface-border)", maxWidth: 460, width: "100%", marginInline: "auto" }),
+          background: "var(--f-elevated)",
+          padding: desktop ? "28px 30px" : "20px 22px calc(30px + env(safe-area-inset-bottom))",
+          display: "flex",
+          flexDirection: "column",
+          gap: 16,
+          boxShadow: "0 -18px 40px rgba(0,0,0,.35)",
+        }}
+      >
+        <BuyInPanel view={view} mode="rebuy" onDone={onClose} grabber={!desktop} />
       </motion.div>
     </div>
   );
@@ -848,49 +897,122 @@ export function SeatPicker({ view, desktop = false }: { view: TableView; desktop
 
 // ---------------- lobby / home ----------------
 
-/** The home screen: every live table on the server, plus a create-table form. */
+/** First initial for an avatar chip. */
+const initial = (name: string): string => (name.trim()[0] ?? "?").toUpperCase();
+
+/** Signed money for a net result (+$60 / −$30). Values are cents. */
+const signedUsd = (cents: number): string => (cents > 0 ? "+" : cents < 0 ? "−" : "") + usd(Math.abs(cents));
+
+/** The player's last finished session, remembered locally for the lobby footer. */
+interface LastSession {
+  net: number; // cents, signed
+  when: string; // short human date, e.g. "Sat"
+}
+function loadLastSession(): LastSession | null {
+  try {
+    const raw = localStorage.getItem("felt.lastSession");
+    return raw ? (JSON.parse(raw) as LastSession) : null;
+  } catch {
+    return null;
+  }
+}
+export function saveLastSession(net: number): void {
+  const when = new Date().toLocaleDateString(undefined, { weekday: "short" });
+  try {
+    localStorage.setItem("felt.lastSession", JSON.stringify({ net, when }));
+  } catch {
+    /* private mode / quota — the footer just stays empty */
+  }
+}
+
+/** Overlapping avatar stack of the seated players (initials). */
+function Avatars({ names, size = 34 }: { names: string[]; size?: number }) {
+  if (names.length === 0) return null;
+  const shown = names.slice(0, 5);
+  const extra = names.length - shown.length;
+  const chip = (label: string, i: number) => (
+    <div
+      key={i}
+      style={{ width: size, height: size, borderRadius: 99, background: "var(--f-avatar-bg)", color: "var(--f-avatar-ink)", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 700, fontSize: size * 0.38, border: "2px solid var(--f-elevated)", marginLeft: i ? -9 : 0 }}
+    >
+      {label}
+    </div>
+  );
+  return (
+    <div style={{ display: "flex" }}>
+      {shown.map((nm, i) => chip(initial(nm), i))}
+      {extra > 0 && chip(`+${extra}`, shown.length)}
+    </div>
+  );
+}
+
+/** The lobby footer: your last finished session's result (kept locally). */
+function LastSessionCard() {
+  const last = loadLastSession();
+  return (
+    <div style={{ marginTop: 4, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 16, padding: "14px 16px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+      <div>
+        <div style={{ fontSize: 11, color: "var(--f-faint)", fontWeight: 700, letterSpacing: 0.6 }}>LAST SESSION</div>
+        <div style={{ fontSize: 13, color: "var(--f-muted)", marginTop: 3 }}>{last ? `${last.when} · settled up` : "No sessions yet"}</div>
+      </div>
+      <div style={{ textAlign: "right" }}>
+        <div style={{ fontFamily: "var(--f-num-font)", fontSize: 18, fontWeight: 700, color: last ? (last.net >= 0 ? "var(--f-up)" : "var(--f-down)") : "var(--f-faint)" }}>{last ? signedUsd(last.net) : "—"}</div>
+        <div style={{ fontSize: 11, color: "var(--f-faint)" }}>{last ? "view →" : "play a hand"}</div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The lobby: every live table on the server as a "LIVE NOW" card, plus starting
+ * a new one and your last-session result. Each card is the join surface — take a
+ * seat (→ buy-in) or watch instead — with the ⋮ menu for invite links / delete.
+ */
 export function Home({ desktop = false }: { desktop?: boolean }) {
   const lobby = useStore((s) => s.lobby);
   const [creating, setCreating] = useState(false);
   return (
-    <div style={{ flex: 1, position: "relative", zIndex: 2, overflowY: "auto", padding: desktop ? "8px 24px 32px" : "8px 16px 28px" }}>
-      <div style={{ maxWidth: 620, margin: "0 auto" }}>
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", margin: "6px 0 16px" }}>
-          <div>
-            <div style={{ fontSize: 24, fontWeight: 700, letterSpacing: -0.5, fontFamily: "var(--f-brand-font)", fontStyle: "var(--f-brand-style)", color: "var(--f-brand-color)" }}>Tables</div>
-            <div style={{ fontSize: 12, color: "var(--f-muted)" }}>{lobby === null ? "Loading…" : `${lobby.length} live`}</div>
-          </div>
-          <AnimatePresence>
-            {!creating && (
-              <motion.button
-                key="new"
-                initial={{ opacity: 0, scale: 0.9 }}
-                animate={{ opacity: 1, scale: 1 }}
-                exit={{ opacity: 0, scale: 0.9 }}
-                whileTap={tap}
-                onClick={() => setCreating(true)}
-                style={{ padding: "10px 16px", borderRadius: 12, background: "var(--f-primary)", color: "var(--f-primary-ink)", border: "none", fontSize: 14, fontWeight: 700, cursor: "pointer", boxShadow: "var(--f-primary-shadow)" }}
-              >
-                + New table
-              </motion.button>
-            )}
-          </AnimatePresence>
+    <div style={{ flex: 1, position: "relative", zIndex: 2, overflowY: "auto", padding: desktop ? "10px 24px 34px" : "10px 20px 28px" }}>
+      <div style={{ maxWidth: desktop ? 760 : 620, margin: "0 auto", display: "flex", flexDirection: "column", gap: 18 }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+          <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: 1.4, color: "var(--f-faint)" }}>LIVE NOW</div>
+          <div style={{ fontSize: 12, color: "var(--f-muted)" }}>{lobby === null ? "Loading…" : `${lobby.length} ${lobby.length === 1 ? "table" : "tables"}`}</div>
         </div>
 
-        <AnimatePresence>{creating && <CreateForm key="create" onClose={() => setCreating(false)} />}</AnimatePresence>
-
-        <motion.div variants={staggerV} initial="initial" animate="animate" style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: creating ? 18 : 0 }}>
+        <motion.div variants={staggerV} initial="initial" animate="animate" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
           <AnimatePresence mode="popLayout">
             {lobby !== null && lobby.length === 0 && !creating && (
-              <motion.div key="empty" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} style={{ textAlign: "center", color: "var(--f-faint)", fontSize: 14, padding: "44px 0" }}>
-                No tables yet — create the first one.
+              <motion.div key="empty" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} style={{ textAlign: "center", color: "var(--f-faint)", fontSize: 14, padding: "36px 0 20px" }}>
+                No live tables yet — start one below.
               </motion.div>
             )}
             {(lobby ?? []).map((t) => (
-              <LobbyRow key={t.id} t={t} />
+              <TableCard key={t.id} t={t} />
             ))}
           </AnimatePresence>
         </motion.div>
+
+        <div style={{ height: 1, background: "var(--f-surface-border)" }} />
+
+        <AnimatePresence mode="wait">
+          {creating ? (
+            <CreateForm key="create" onClose={() => setCreating(false)} />
+          ) : (
+            <motion.button
+              key="new"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              whileTap={tap}
+              onClick={() => setCreating(true)}
+              style={{ width: "100%", padding: "15px 0", borderRadius: 14, border: "1px dashed var(--f-surface-border)", cursor: "pointer", fontFamily: "inherit", fontSize: 14, fontWeight: 600, background: "transparent", color: "var(--f-ink)" }}
+            >
+              ＋&nbsp;&nbsp;Start a new table
+            </motion.button>
+          )}
+        </AnimatePresence>
+
+        <LastSessionCard />
       </div>
     </div>
   );
@@ -989,41 +1111,45 @@ function TableMenu({ t }: { t: LobbyTableView }) {
   );
 }
 
-function LobbyRow({ t }: { t: LobbyTableView }) {
-  const full = t.seated >= t.maxSeats;
-  const badge =
+/** One live table as a "LIVE NOW" card — the design's featured join surface. */
+function TableCard({ t }: { t: LobbyTableView }) {
+  const open = t.maxSeats - t.seated;
+  const full = open <= 0;
+  const pill =
     t.phase === "playing"
-      ? { label: "In hand", color: "var(--f-accent)" }
+      ? { label: "LIVE", color: "var(--f-status)" }
       : t.phase === "complete"
-        ? { label: "Between hands", color: "var(--f-muted)" }
-        : { label: "Open", color: "var(--f-status)" };
+        ? { label: "BETWEEN", color: "var(--f-muted)" }
+        : { label: "OPEN", color: "var(--f-status)" };
   return (
-    <motion.div layout variants={itemV} style={{ display: "flex", alignItems: "stretch", gap: 8 }}>
-      <motion.button
-        whileHover={{ scale: 1.015, transition: snappy }}
-        whileTap={{ scale: 0.985 }}
-        onClick={() => joinTable(t.id)}
-        style={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, textAlign: "left", padding: "14px 16px", borderRadius: 14, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", color: "var(--f-ink)", cursor: "pointer" }}
-      >
+    <motion.div layout variants={itemV} style={{ background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 20, padding: 20, display: "flex", flexDirection: "column", gap: 16 }}>
+      <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 10 }}>
         <div style={{ minWidth: 0 }}>
-          <div style={{ fontSize: 15, fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t.name}</div>
-          <div style={{ fontSize: 12, color: "var(--f-muted)", fontFamily: "var(--f-num-font)", marginTop: 2 }}>
-            {usd(t.smallBlind)}/{usd(t.bigBlind)} · buy-in {usd(t.minBuyIn)}–{usd(t.maxBuyIn)} · <span style={{ opacity: 0.65 }}>#{t.id}</span>
+          <div style={{ fontSize: 19, fontWeight: 800, letterSpacing: -0.3, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t.name}</div>
+          <div style={{ fontSize: 12.5, color: "var(--f-muted)", marginTop: 3 }}>
+            Blinds <span style={{ fontFamily: "var(--f-num-font)" }}>{usd(t.smallBlind)} / {usd(t.bigBlind)}</span> · Hand #{t.handNo}
           </div>
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 12, flex: "none" }}>
-          <div style={{ textAlign: "right" }}>
-            <div style={{ fontSize: 13, fontWeight: 700, fontFamily: "var(--f-num-font)", color: full ? "var(--f-muted)" : "var(--f-ink)" }}>
-              <AnimatedNumber value={t.seated} />/{t.maxSeats}
-            </div>
-            <AnimatePresence mode="wait">
-              <motion.div key={badge.label} initial={{ opacity: 0, y: 3 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -3 }} style={{ fontSize: 10, fontWeight: 700, color: badge.color, letterSpacing: 0.3 }}>{badge.label}</motion.div>
-            </AnimatePresence>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flex: "none" }}>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 11, fontWeight: 700, color: pill.color, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", padding: "5px 10px", borderRadius: 999 }}>
+            <span style={{ width: 7, height: 7, borderRadius: 999, background: pill.color }} />
+            {pill.label}
           </div>
-          <span style={{ color: "var(--f-faint)", fontSize: 18 }}>›</span>
+          <TableMenu t={t} />
         </div>
-      </motion.button>
-      <TableMenu t={t} />
+      </div>
+      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        <Avatars names={t.seatNames} />
+        <div style={{ fontSize: 12.5, color: "var(--f-muted)" }}>
+          {t.seated} playing · <span style={{ color: "var(--f-ink)", fontWeight: 600 }}>{full ? "table full" : `${open} seat${open === 1 ? "" : "s"} open`}</span>
+        </div>
+      </div>
+      <PrimaryBtn label={full ? "Watch this table →" : "Take a seat →"} onClick={() => joinTable(t.id, full)} />
+      {!full && (
+        <motion.button whileTap={tap} onClick={() => joinTable(t.id, true)} style={{ width: "100%", padding: 0, border: "none", background: "none", cursor: "pointer", fontFamily: "inherit", fontSize: 13, fontWeight: 600, color: "var(--f-muted)" }}>
+          Watch instead
+        </motion.button>
+      )}
     </motion.div>
   );
 }
@@ -1239,11 +1365,76 @@ export function Settings({ current, onPick, onClose, view }: { current: ThemeId;
   );
 }
 
+// ---------------- session duration ----------------
+
+/** "2h 14m" / "14m" from a millisecond span (settle-up subtitle). */
+function fmtDur(ms: number): string {
+  const min = Math.max(0, Math.floor(ms / 60_000));
+  const h = Math.floor(min / 60);
+  const m = min % 60;
+  return h > 0 ? `${h}h ${m}m` : `${m}m`;
+}
+/** "2:14" clock form from a millisecond span (summary stat card). */
+function fmtClock(ms: number): string {
+  const min = Math.max(0, Math.floor(ms / 60_000));
+  const h = Math.floor(min / 60);
+  const m = min % 60;
+  return h > 0 ? `${h}:${String(m).padStart(2, "0")}` : `${m}m`;
+}
+
 // ---------------- settle-up ----------------
 
-/** Session settle-up: who's up/down and the minimized "who owes whom".
- * Read-only view of the server's ledger; mark-paid is a local convenience. */
-export function Settle({ view, onClose }: { view: TableView; onClose: () => void }) {
+/** One "who owes whom" line with a local mark-paid toggle (design row). */
+function TransferRow({ t, paid, onToggle }: { t: { from: string; to: string; amount: number }; paid: boolean; onToggle: () => void }) {
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "13px 14px", borderRadius: 14, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", transition: "opacity .2s", opacity: paid ? 0.55 : 1 }}>
+      <div style={{ width: 30, height: 30, borderRadius: 999, background: "var(--f-avatar-bg)", color: "var(--f-avatar-ink)", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 700, fontSize: 12, flexShrink: 0 }}>{initial(t.from)}</div>
+      <div style={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: 7, fontSize: 13.5, fontWeight: 600 }}>
+        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t.from}</span>
+        <span style={{ color: "var(--f-faint)", fontSize: 15, flexShrink: 0 }}>→</span>
+        <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t.to}</span>
+      </div>
+      <div style={{ fontFamily: "var(--f-num-font)", fontSize: 16, fontWeight: 700, flexShrink: 0 }}>{usd(t.amount)}</div>
+      <motion.button
+        whileTap={tap}
+        onClick={onToggle}
+        style={{ flexShrink: 0, border: paid ? "none" : "1px solid var(--f-surface-border)", cursor: "pointer", fontFamily: "inherit", fontSize: 11.5, fontWeight: 700, padding: "7px 12px", borderRadius: 999, background: paid ? "var(--f-up)" : "transparent", color: paid ? "#04120b" : "var(--f-accent)" }}
+      >
+        {paid ? "✓ Paid" : "Mark paid"}
+      </motion.button>
+    </div>
+  );
+}
+
+/** A "who's up / down" standings row (settle desktop column + summary). */
+function StandingRow({ name, net, isYou, boughtIn, chips, top, rank }: { name: string; net: number; isYou?: boolean; boughtIn?: number; chips?: number; top?: boolean; rank?: number }) {
+  const col = net > 0 ? "var(--f-up)" : net < 0 ? "var(--f-down)" : "var(--f-muted)";
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 12, background: "var(--f-surface)", border: top ? "1px solid var(--f-up)" : "1px solid var(--f-surface-border)", borderRadius: 14, padding: "13px 15px" }}>
+      {rank != null && <div style={{ width: 18, fontFamily: "var(--f-num-font)", fontSize: 14, color: "var(--f-faint)" }}>{rank}</div>}
+      <div style={{ width: 34, height: 34, borderRadius: 999, background: "var(--f-avatar-bg)", color: "var(--f-avatar-ink)", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 700, fontSize: 13, flexShrink: 0 }}>{initial(name)}</div>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ fontSize: 14.5, fontWeight: top ? 700 : 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          {name}
+          {isYou && <span style={{ fontSize: 10.5, color: "var(--f-accent)", fontWeight: 700, marginLeft: 4 }}>YOU</span>}
+          {top && <span style={{ fontSize: 11, color: "var(--f-up)", marginLeft: 4 }}>🏆 top</span>}
+        </div>
+        {boughtIn != null && chips != null && (
+          <div style={{ fontSize: 11.5, color: "var(--f-faint)", fontFamily: "var(--f-num-font)", marginTop: 2 }}>{usd(boughtIn)} → {usd(chips)}</div>
+        )}
+      </div>
+      <div style={{ fontFamily: "var(--f-num-font)", fontSize: 17, fontWeight: 700, color: col }}>{signedUsd(net)}</div>
+    </div>
+  );
+}
+
+/**
+ * Session settle-up: the minimized "who owes whom" with a local mark-paid toggle,
+ * plus (on desktop) the final standings alongside. Read-only view of the server's
+ * ledger — no money moves through the app. "Done — close session" closes the table
+ * for everyone when the host ends an ended session.
+ */
+export function Settle({ view, onClose, desktop = false }: { view: TableView; onClose: () => void; desktop?: boolean }) {
   const s = view.settlement;
   const [paid, setPaid] = useState<Set<number>>(new Set());
   const togglePaid = (i: number) =>
@@ -1253,60 +1444,299 @@ export function Settle({ view, onClose }: { view: TableView; onClose: () => void
       else next.add(i);
       return next;
     });
-  const money = (v: number) => usd(Math.abs(v)); // values are cents; usd adds the $
-  const sign = (v: number) => (v > 0 ? "+" : v < 0 ? "−" : "");
-  const netColor = (v: number) => (v > 0 ? "var(--f-status)" : v < 0 ? "#e2726b" : "var(--f-muted)");
-  const label: React.CSSProperties = { fontSize: 11, color: "var(--f-muted)", letterSpacing: ".08em", textTransform: "uppercase" };
+
+  // Remember your result locally for the lobby's "last session" footer.
+  useEffect(() => {
+    if (!view.sessionEnded) return;
+    const you = s.players.find((p) => p.isYou);
+    if (you) saveLastSession(you.net);
+  }, [view.sessionEnded, s.players]);
+
+  const settledCount = s.transfers.filter((_, i) => paid.has(i)).length;
+  const remaining = s.transfers.reduce((a, t, i) => (paid.has(i) ? a : a + t.amount), 0);
+  const footerLeft = `${settledCount} of ${s.transfers.length} settled`;
+  const footerRight = remaining === 0 ? "All settled — nice game." : `${usd(remaining)} left to change hands`;
+  const meta = `${view.sessionEnded ? "Session ended" : "Session running"} · ${fmtDur(view.serverNow - view.startedTs)} · ${view.handNo} hands`;
+  const label: React.CSSProperties = { fontSize: 11, fontWeight: 700, letterSpacing: 1.2, color: "var(--f-faint)" };
+
+  const owesList =
+    !s.balanced ? (
+      <div style={{ padding: "12px 14px", borderRadius: 12, background: "var(--f-surface)", border: "1px solid var(--f-danger)", color: "var(--f-danger)", fontSize: 13 }}>
+        The ledger doesn't balance — hold off on settling. (Chips should always sum to zero; this flags a leak rather than rounding it away.)
+      </div>
+    ) : s.transfers.length === 0 ? (
+      <div style={{ padding: 14, borderRadius: 12, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", color: "var(--f-muted)", fontSize: 13, textAlign: "center" }}>All square — nobody owes anyone.</div>
+    ) : (
+      <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>
+        {s.transfers.map((t, i) => (
+          <TransferRow key={i} t={t} paid={paid.has(i)} onToggle={() => togglePaid(i)} />
+        ))}
+      </div>
+    );
+
+  const offApp = (
+    <div style={{ background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 14, padding: "13px 15px", display: "flex", alignItems: "center", gap: 10, fontSize: 12, color: "var(--f-muted)" }}>
+      <span style={{ fontSize: 15 }}>💸</span> Pay off-app — Venmo or cash. Felt just keeps score.
+    </div>
+  );
+
+  if (desktop) {
+    return (
+      <div style={{ flex: 1, position: "relative", zIndex: 2, display: "flex", flexDirection: "column", overflow: "hidden" }}>
+        <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", padding: "6px 40px 0", overflow: "auto" }}>
+          <div style={{ textAlign: "center" }}>
+            <div style={{ fontSize: 26, fontWeight: 800, letterSpacing: -0.5 }}>Settle up</div>
+            <div style={{ fontSize: 13, color: "var(--f-muted)", marginTop: 4 }}>{meta}</div>
+          </div>
+          <div style={{ display: "flex", gap: 26, width: "100%", maxWidth: 900, marginTop: 24, flex: 1 }}>
+            <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 10 }}>
+              <div style={label}>FINAL STANDINGS</div>
+              {s.players.map((p, i) => (
+                <StandingRow key={i} name={p.name} net={p.net} isYou={p.isYou} />
+              ))}
+            </div>
+            <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 10 }}>
+              <div style={label}>WHO OWES WHOM</div>
+              {owesList}
+              {offApp}
+            </div>
+          </div>
+        </div>
+        <div style={{ borderTop: "1px solid var(--f-surface-border)", padding: "16px 40px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+          <div style={{ fontSize: 13 }}>
+            <span style={{ color: "var(--f-muted)", fontWeight: 600 }}>{footerLeft}</span>
+            <span style={{ color: "var(--f-faint)" }}> · </span>
+            <span style={{ color: "var(--f-ink)", fontWeight: 700 }}>{footerRight}</span>
+          </div>
+          <div style={{ width: 260 }}>
+            <PrimaryBtn label="Done — close session" onClick={onClose} />
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <div style={{ flex: 1, position: "relative", zIndex: 2, padding: "8px 20px 24px", overflowY: "auto" }}>
-      <div style={{ fontSize: 26, fontWeight: 700, letterSpacing: -0.5, margin: "6px 0 4px", fontFamily: "var(--f-brand-font)", fontStyle: "var(--f-brand-style)", color: "var(--f-brand-color)" }}>
-        Settle up
+    <div style={{ flex: 1, position: "relative", zIndex: 2, padding: "8px 20px 24px", overflowY: "auto", display: "flex", flexDirection: "column", gap: 16 }}>
+      <div>
+        <div style={{ fontSize: 22, fontWeight: 800, letterSpacing: -0.4 }}>Settle up</div>
+        <div style={{ fontSize: 12.5, color: "var(--f-muted)", marginTop: 3 }}>{meta}</div>
       </div>
-      <div style={{ fontSize: 12, color: "var(--f-muted)", marginBottom: 20 }}>Chips settle 1:1 with dollars · no money moves through the app</div>
+      <div style={label}>WHO OWES WHOM</div>
+      <motion.div variants={staggerV} initial="initial" animate="animate">{owesList}</motion.div>
+      {offApp}
+      <div style={{ marginTop: "auto", display: "flex", flexDirection: "column", gap: 12 }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: 13 }}>
+          <span style={{ color: "var(--f-muted)", fontWeight: 600 }}>{footerLeft}</span>
+          <span style={{ color: "var(--f-ink)", fontWeight: 700 }}>{footerRight}</span>
+        </div>
+        <PrimaryBtn label="Done — close session" onClick={onClose} />
+      </div>
+    </div>
+  );
+}
 
-      <motion.div variants={staggerV} initial="initial" animate="animate" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-        {s.players.map((p, i) => (
-          <motion.div key={`${p.name}-${i}`} variants={itemV} style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 14px", borderRadius: 14, background: p.isYou ? "var(--f-acting-bg)" : "var(--f-surface)", border: p.isYou ? "var(--f-acting-border)" : "1px solid var(--f-surface-border)" }}>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontSize: 14, fontWeight: 700, color: "var(--f-ink)" }}>
-                {p.name}
-                {p.isYou && <span style={{ color: "var(--f-accent)", fontWeight: 600 }}> · you</span>}
-                {!p.seated && <span style={{ color: "var(--f-faint)", fontWeight: 500 }}> · left</span>}
-              </div>
-              <div style={{ fontSize: 11, color: "var(--f-muted)", fontFamily: "var(--f-num-font)" }}>in {money(p.boughtIn)} · {p.seated ? "stack" : "took"} {money(p.chips)}</div>
+// ---------------- session summary ----------------
+
+/**
+ * End-of-session recap: headline stats + final standings (winner flagged), the
+ * bridge from "last hand played" to settle-up. All derived from the live table
+ * view + settlement — no extra round-trip.
+ */
+export function SessionSummary({ view, onSettle, desktop = false }: { view: TableView; onSettle: () => void; desktop?: boolean }) {
+  const players = view.settlement.players; // already sorted by net desc
+  const topNet = players.length ? players[0]!.net : 0;
+  const stat = (value: string, label: string, accent = false): React.ReactNode => (
+    <div style={{ flex: 1, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: desktop ? 15 : 14, padding: desktop ? "16px 18px" : "13px 12px", textAlign: desktop ? "left" : "center" }}>
+      <div style={{ fontFamily: "var(--f-num-font)", fontSize: desktop ? 22 : 17, fontWeight: 700, color: accent ? "var(--f-accent)" : "var(--f-ink)" }}>{value}</div>
+      <div style={{ fontSize: 10.5, color: "var(--f-faint)", marginTop: desktop ? 4 : 3, letterSpacing: 0.4 }}>{label}</div>
+    </div>
+  );
+  const stats = (
+    <div style={{ display: "flex", gap: desktop ? 12 : 9 }}>
+      {stat(fmtClock(view.serverNow - view.startedTs), "DURATION")}
+      {stat(String(view.handNo), desktop ? "HANDS PLAYED" : "HANDS")}
+      {stat(usd(view.biggestPot), desktop ? "BIGGEST POT" : "BIG POT", true)}
+      {desktop && stat(`${usd(view.smallBlind)} / ${usd(view.bigBlind)}`, "STAKES")}
+    </div>
+  );
+  const standings = (
+    <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>
+      {players.map((p, i) => (
+        <StandingRow key={i} name={p.name} net={p.net} isYou={p.isYou} boughtIn={p.boughtIn} chips={p.chips} top={i === 0 && topNet > 0} rank={desktop ? i + 1 : undefined} />
+      ))}
+    </div>
+  );
+
+  if (desktop) {
+    return (
+      <div style={{ flex: 1, position: "relative", zIndex: 2, display: "flex", flexDirection: "column", overflow: "hidden" }}>
+        <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", padding: "8px 44px 0", overflow: "auto" }}>
+          <div style={{ width: "100%", maxWidth: 940, display: "flex", flexDirection: "column", gap: 20 }}>
+            <div style={{ fontSize: 26, fontWeight: 800, letterSpacing: -0.5 }}>Session summary</div>
+            {stats}
+            <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: 1.2, color: "var(--f-faint)" }}>STANDINGS</div>
+            {standings}
+          </div>
+        </div>
+        <div style={{ borderTop: "1px solid var(--f-surface-border)", padding: "16px 44px", display: "flex", justifyContent: "flex-end" }}>
+          <div style={{ width: 220 }}>
+            <PrimaryBtn label="Settle up →" onClick={onSettle} />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ flex: 1, position: "relative", zIndex: 2, padding: "8px 20px 24px", overflowY: "auto", display: "flex", flexDirection: "column", gap: 16 }}>
+      <div style={{ fontSize: 22, fontWeight: 800, letterSpacing: -0.4 }}>Session summary</div>
+      {stats}
+      <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: 1.2, color: "var(--f-faint)" }}>STANDINGS</div>
+      {standings}
+      <div style={{ marginTop: "auto" }}>
+        <PrimaryBtn label="Settle up →" onClick={onSettle} />
+      </div>
+    </div>
+  );
+}
+
+// ---------------- host controls ----------------
+
+/** iOS-style pill switch used by the host's auto-deal control. */
+function Toggle({ on, onToggle }: { on: boolean; onToggle: () => void }) {
+  return (
+    <motion.button
+      whileTap={tap}
+      onClick={onToggle}
+      aria-pressed={on}
+      style={{ width: 44, height: 26, borderRadius: 999, background: on ? "var(--f-accent)" : "var(--f-surface-border)", position: "relative", flexShrink: 0, border: "none", cursor: "pointer", padding: 0, transition: "background .18s ease" }}
+    >
+      <motion.div animate={{ x: on ? 18 : 0 }} transition={snappy} style={{ position: "absolute", top: 3, left: 3, width: 20, height: 20, borderRadius: 999, background: "#fff" }} />
+    </motion.button>
+  );
+}
+
+/** The host's roster: every seat with its stack, a BOT tag, remove (bots only),
+ *  and an "＋ Add bot" style picker that drops one into the lowest free seat. */
+function HostPlayers({ view }: { view: TableView }) {
+  const [adding, setAdding] = useState(false);
+  const occupied = new Set(view.seats.map((s) => s.seatNo));
+  const freeSeat = Array.from({ length: view.maxSeats }, (_, i) => i).find((n) => !occupied.has(n));
+  const canAdd = freeSeat !== undefined && !view.sessionEnded;
+  const buyIn = Math.min(view.maxBuyIn, Math.max(view.minBuyIn, view.bigBlind * 100));
+  const seats = [...view.seats].sort((a, b) => a.seatNo - b.seatNo);
+  return (
+    <>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+        <span style={{ fontSize: 11, fontWeight: 700, letterSpacing: 1.2, color: "var(--f-faint)" }}>PLAYERS · {view.seats.length}</span>
+        {canAdd && (
+          <motion.button whileTap={tap} onClick={() => setAdding((o) => !o)} style={{ border: "none", background: "none", cursor: "pointer", fontFamily: "inherit", fontSize: 12.5, fontWeight: 600, color: "var(--f-accent)" }}>
+            {adding ? "Done" : "＋ Add bot"}
+          </motion.button>
+        )}
+      </div>
+      <AnimatePresence>
+        {adding && canAdd && (
+          <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} style={{ overflow: "hidden" }}>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 7, paddingTop: 2 }}>
+              {BOT_STYLE_META.map((m) => (
+                // The free-seat number is a per-render closure, so close on add to
+                // force a fresh roster (and free seat) before the next add.
+                <motion.button key={m.id} whileTap={tap} title={m.blurb} onClick={() => { addBot(freeSeat!, m.id, buyIn); setAdding(false); }} style={{ padding: "8px 11px", borderRadius: 10, background: "transparent", border: "1px solid var(--f-surface-border)", color: "var(--f-ink)", fontSize: 12, fontWeight: 600, cursor: "pointer" }}>
+                  + {m.label}
+                </motion.button>
+              ))}
             </div>
-            <div style={{ fontSize: 16, fontWeight: 800, fontFamily: "var(--f-num-font)", color: netColor(p.net) }}>{sign(p.net)}{money(p.net)}</div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        {seats.map((s) => (
+          <motion.div key={s.seatNo} layout style={{ display: "flex", alignItems: "center", gap: 11, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 13, padding: "11px 13px" }}>
+            <div style={{ width: 32, height: 32, borderRadius: 999, background: "var(--f-avatar-bg)", color: "var(--f-avatar-ink)", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 700, fontSize: 12, flexShrink: 0 }}>{initial(s.name)}</div>
+            <div style={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: 6 }}>
+              <span style={{ fontSize: 14, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{s.name}</span>
+              {s.isYou && <span style={{ fontSize: 10.5, fontWeight: 700, color: "var(--f-accent)", flexShrink: 0 }}>YOU</span>}
+              {s.isBot && <span style={{ fontSize: 9, fontWeight: 800, letterSpacing: 0.5, color: "var(--f-accent-ink)", background: "var(--f-accent)", borderRadius: 4, padding: "1px 4px", flexShrink: 0 }}>BOT</span>}
+            </div>
+            <div style={{ fontFamily: "var(--f-num-font)", fontSize: 13, color: "var(--f-muted)", flexShrink: 0 }}>{usd(s.stack)}</div>
+            {s.isBot && (
+              <motion.button whileTap={tap} onClick={() => removeBot(s.seatNo)} title="Remove bot" style={{ width: 26, height: 26, borderRadius: 999, border: "1px solid var(--f-surface-border)", background: "transparent", color: "var(--f-faint)", cursor: "pointer", fontSize: 14, lineHeight: 1, flexShrink: 0 }}>
+                ×
+              </motion.button>
+            )}
           </motion.div>
         ))}
-      </motion.div>
-
-      <div style={{ ...label, margin: "26px 0 12px" }}>Who owes whom</div>
-      {!s.balanced ? (
-        <div style={{ padding: "12px 14px", borderRadius: 12, background: "var(--f-surface)", border: "1px solid #e2726b", color: "#e2726b", fontSize: 13 }}>
-          The ledger doesn't balance — hold off on settling. (Chips should always sum to zero; this flags a leak rather than rounding it away.)
-        </div>
-      ) : s.transfers.length === 0 ? (
-        <div style={{ padding: 14, borderRadius: 12, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", color: "var(--f-muted)", fontSize: 13, textAlign: "center" }}>All square — nobody owes anyone.</div>
-      ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-          {s.transfers.map((t, i) => {
-            const done = paid.has(i);
-            return (
-              <motion.button key={i} whileTap={tap} onClick={() => togglePaid(i)} style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 14px", borderRadius: 14, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", cursor: "pointer", textAlign: "left", opacity: done ? 0.5 : 1, transition: "opacity .18s ease" }}>
-                <div style={{ width: 22, height: 22, borderRadius: 7, flex: "none", display: "flex", alignItems: "center", justifyContent: "center", border: done ? "none" : "1px solid var(--f-surface-border)", background: done ? "var(--f-status)" : "transparent", color: "#04120b", fontSize: 13, fontWeight: 800 }}>{done ? "✓" : ""}</div>
-                <div style={{ flex: 1, fontSize: 14, color: "var(--f-ink)", textDecoration: done ? "line-through" : "none" }}><b>{t.from}</b> <span style={{ color: "var(--f-muted)" }}>pays</span> <b>{t.to}</b></div>
-                <div style={{ fontSize: 15, fontWeight: 800, fontFamily: "var(--f-num-font)", color: done ? "var(--f-muted)" : "var(--f-accent)", textDecoration: done ? "line-through" : "none" }}>{money(t.amount)}</div>
-              </motion.button>
-            );
-          })}
-          <div style={{ fontSize: 11, color: "var(--f-faint)", textAlign: "center", marginTop: 4 }}>Tap a line once it's paid off-app (Venmo, cash, …).</div>
-        </div>
-      )}
-
-      <div style={{ marginTop: 26 }}>
-        <PrimaryBtn label="Back to table" onClick={onClose} />
       </div>
+    </>
+  );
+}
+
+/** The host's control panel: deal / pause, auto-deal, the roster, and the
+ *  close-&-settle exit — shared by the mobile screen and the desktop drawer. */
+function HostControlsBody({ view, onSettle }: { view: TableView; onSettle: () => void }) {
+  const dealable = view.seats.filter((s) => s.stack > 0).length >= 2 && view.phase !== "playing" && !view.sessionEnded;
+  return (
+    <>
+      <div style={{ display: "flex", gap: 10 }}>
+        <motion.button
+          whileTap={dealable ? tap : undefined}
+          disabled={!dealable}
+          onClick={() => startHand()}
+          style={{ flex: 1, padding: "16px 0", borderRadius: 14, border: "none", cursor: dealable ? "pointer" : "default", fontFamily: "inherit", fontSize: 14, fontWeight: 700, background: "var(--f-primary)", color: "var(--f-primary-ink)", boxShadow: "var(--f-primary-shadow)", opacity: dealable ? 1 : 0.5 }}
+        >
+          {view.lastCall ? "Deal last hand" : "Deal next hand"}
+        </motion.button>
+        <motion.button
+          whileTap={tap}
+          onClick={() => setPaused(!view.paused)}
+          style={{ flex: 1, padding: "16px 0", borderRadius: 14, cursor: "pointer", fontFamily: "inherit", fontSize: 14, fontWeight: view.paused ? 700 : 600, border: view.paused ? "var(--f-acting-border)" : "1px solid var(--f-surface-border)", background: view.paused ? "var(--f-acting-bg)" : "var(--f-surface)", color: view.paused ? "var(--f-accent)" : "var(--f-ink)" }}
+        >
+          {view.paused ? "Resume" : "Pause hand"}
+        </motion.button>
+      </div>
+
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 14, padding: "13px 15px" }}>
+        <div>
+          <div style={{ fontSize: 14, fontWeight: 600 }}>Auto-deal</div>
+          <div style={{ fontSize: 11.5, color: "var(--f-faint)", marginTop: 2 }}>Start each hand automatically</div>
+        </div>
+        <Toggle on={view.autoDeal} onToggle={() => setAutoDeal(!view.autoDeal)} />
+      </div>
+
+      <HostPlayers view={view} />
+
+      <motion.button
+        whileTap={tap}
+        onClick={onSettle}
+        style={{ marginTop: "auto", width: "100%", padding: "15px 0", borderRadius: 14, border: "1px solid var(--f-danger)", cursor: "pointer", fontFamily: "inherit", fontSize: 14, fontWeight: 700, background: "transparent", color: "var(--f-danger)" }}
+      >
+        Close table &amp; settle up
+      </motion.button>
+    </>
+  );
+}
+
+/** Host controls: a full screen on mobile, a drawer beside the live table on desktop. */
+export function HostControls({ view, desktop = false, onSettle }: { view: TableView; desktop?: boolean; onSettle: () => void }) {
+  if (desktop) {
+    return (
+      <div style={{ flex: 1, position: "relative", zIndex: 2, display: "flex", minHeight: 0 }}>
+        <div style={{ flex: 1, position: "relative" }}>
+          <OvalTable view={view} desktop />
+        </div>
+        <div style={{ width: 320, flexShrink: 0, background: "var(--f-elevated)", borderLeft: "1px solid var(--f-surface-border)", padding: 19, display: "flex", flexDirection: "column", gap: 12, overflowY: "auto" }}>
+          <div style={{ fontSize: 16, fontWeight: 800, letterSpacing: -0.3 }}>Host controls</div>
+          <HostControlsBody view={view} onSettle={onSettle} />
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div style={{ flex: 1, position: "relative", zIndex: 2, padding: "8px 20px 24px", overflowY: "auto", display: "flex", flexDirection: "column", gap: 16 }}>
+      <div style={{ fontSize: 19, fontWeight: 800, letterSpacing: -0.3 }}>Host controls</div>
+      <HostControlsBody view={view} onSettle={onSettle} />
     </div>
   );
 }

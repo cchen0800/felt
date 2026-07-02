@@ -19,6 +19,9 @@ interface State {
   /** True while the hero's bet-sizing tray is open — the table fades the hero's
    *  own cards/nameplate so they don't collide with the popover. */
   betTray: boolean;
+  /** True when the player chose "Watch instead" from the lobby — show the live
+   *  table as a spectator rather than the buy-in screen (until they take a seat). */
+  watching: boolean;
   set: (p: Partial<State>) => void;
 }
 
@@ -43,5 +46,6 @@ export const useStore = create<State>((set) => ({
   error: null,
   gated: null,
   betTray: false,
+  watching: false,
   set,
 }));

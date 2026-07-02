@@ -81,6 +81,12 @@ export const ClientMsg = z.discriminatedUnion("t", [
   z.object({ t: z.literal("deleteTable"), tableId: z.string().min(1).max(64).optional() }),
   /** Host-only: announce (on) or cancel (off) that this is the session's last hand. */
   z.object({ t: z.literal("lastHand"), on: z.boolean() }),
+  /** Host-only: turn auto-deal on/off — the server starts each new hand
+   *  automatically (after a short beat) once ≥2 players have chips. */
+  z.object({ t: z.literal("setAutoDeal"), on: z.boolean() }),
+  /** Host-only: pause/resume the table — freezes the action clock and suspends
+   *  auto-deal until resumed. */
+  z.object({ t: z.literal("setPaused"), on: z.boolean() }),
 ]);
 export type ClientMsg = z.infer<typeof ClientMsg>;
 
@@ -172,6 +178,14 @@ export const TableView = z.object({
   lastCall: z.boolean(),
   /** The final hand has been played; no more hands can be dealt (time to settle up). */
   sessionEnded: z.boolean(),
+  /** Host has enabled auto-deal — the server starts each hand automatically. */
+  autoDeal: z.boolean(),
+  /** Host has paused the table — the action clock is frozen and auto-deal is suspended. */
+  paused: z.boolean(),
+  /** Epoch ms the session (table) started — clients render duration against `serverNow`. */
+  startedTs: z.number(),
+  /** The largest pot reached in any hand this session (chips = cents). */
+  biggestPot: z.number(),
   seats: z.array(SeatView),
   legal: LegalView,
   payouts: z.record(z.string(), z.number()).optional(),
@@ -194,6 +208,9 @@ export const LobbyTableView = z.object({
   handNo: z.number(),
   /** True when the viewer owns this table — they can delete it from the lobby. */
   isHost: z.boolean(),
+  /** Display names of the seated players (seat order) — powers the lobby's avatar
+   *  stack. Names only; no userId, so nothing here can be used to impersonate. */
+  seatNames: z.array(z.string()),
 });
 export type LobbyTableView = z.infer<typeof LobbyTableView>;
 

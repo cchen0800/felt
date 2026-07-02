@@ -25,6 +25,14 @@ export interface TableSnapshot {
   handNo: number;
   /** The hand number the host declared as the session's last (null = still open). */
   lastHandNo: number | null;
+  /** Session start (epoch ms) for the end-of-session summary. Optional for legacy rows. */
+  startedTs?: number;
+  /** Largest pot reached this session (chips = cents). Optional for legacy rows. */
+  biggestPot?: bigint;
+  /** Host's auto-deal preference. Optional for legacy rows. */
+  autoDeal?: boolean;
+  /** Whether the table was paused. Optional for legacy rows. */
+  paused?: boolean;
   seats: SeatSnapshot[];
   ledger: LedgerEntry[];
 }

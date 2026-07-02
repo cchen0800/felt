@@ -68,6 +68,10 @@ export const gameTables = pgTable("game_tables", {
   buttonSeat: integer("button_seat"),
   handNo: integer("hand_no").notNull().default(0),
   lastHandNo: integer("last_hand_no"), // the announced final hand (null = session open)
+  startedTs: bigint("started_ts", { mode: "number" }), // session start, epoch ms (null = legacy)
+  biggestPot: bigint("biggest_pot", { mode: "bigint" }), // largest pot this session (chips=cents)
+  autoDeal: boolean("auto_deal").notNull().default(false), // host's auto-deal preference
+  paused: boolean("paused").notNull().default(false), // table paused by the host
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

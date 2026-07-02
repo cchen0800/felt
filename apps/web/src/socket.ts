@@ -65,7 +65,7 @@ export function setName(name: string) {
 /** Show the lobby: subscribe to the live table list. Keeps any seat we hold. */
 export function enterLobby() {
   target = { kind: "lobby" };
-  useStore.setState({ mode: "lobby", view: null });
+  useStore.setState({ mode: "lobby", view: null, watching: false });
   send({ t: "lobby", userId: useStore.getState().userId });
 }
 
@@ -90,11 +90,12 @@ export function createTable(cfg: CreateTable) {
   send({ t: "create", ...cfg });
 }
 
-/** Join a specific table by id (uses the stored name/userId). */
-export function joinTable(tableId: string) {
+/** Join a specific table by id (uses the stored name/userId). `watch` shows the
+ *  live table as a spectator instead of the buy-in screen until you take a seat. */
+export function joinTable(tableId: string, watch = false) {
   target = { kind: "table", tableId };
   const { userId, name } = useStore.getState();
-  useStore.setState({ tableId });
+  useStore.setState({ tableId, watching: watch });
   send({ t: "join", tableId, userId, name: pendingName ?? name });
 }
 
@@ -107,3 +108,5 @@ export const addBot = (seatNo: number, style: BotStyle, buyIn: number) => send({
 export const removeBot = (seatNo: number) => send({ t: "removeBot", seatNo });
 export const deleteTable = (tableId?: string) => send({ t: "deleteTable", ...(tableId ? { tableId } : {}) });
 export const lastHand = (on: boolean) => send({ t: "lastHand", on });
+export const setAutoDeal = (on: boolean) => send({ t: "setAutoDeal", on });
+export const setPaused = (on: boolean) => send({ t: "setPaused", on });

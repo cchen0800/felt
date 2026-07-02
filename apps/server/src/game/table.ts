@@ -22,6 +22,10 @@ import { cryptoRandomInt } from "./rng";
 const BOT_MIN_DELAY_MS = 1600;
 const BOT_MAX_DELAY_MS = 3400;
 
+/** How long the table waits after a hand completes before auto-dealing the next
+ *  one (when the host has auto-deal on) — long enough to read the result. */
+const AUTO_DEAL_DELAY_MS = 4000;
+
 interface Seat {
   userId: string;
   name: string;
@@ -68,6 +72,18 @@ export class Table {
   hand: HandState | null = null;
   handNo = 0;
 
+  // --- session features (host-controlled) ---
+  /** Auto-deal: the server starts each new hand automatically (host toggle). */
+  autoDeal = false;
+  /** Paused: freezes the action clock and suspends auto-deal until resumed. */
+  paused = false;
+  /** Epoch ms the session (table) began — for the end-of-session summary duration. */
+  private startedTs: number;
+  /** Largest pot (chips = cents) reached in any hand this session. */
+  private biggestPot = 0n;
+  /** Pending auto-deal timer, if one is scheduled between hands. */
+  private autoDealTimer: TimerHandle | null = null;
+
   private seats = new Map<number, Seat>();
   private byUser = new Map<string, number>();
   private names = new Map<string, string>(); // userId -> display name; kept for departed players so settle-up can still label them
@@ -101,6 +117,7 @@ export class Table {
     this.id = id;
     this.config = config;
     this.clock = clock;
+    this.startedTs = clock.now();
   }
 
   /** The connection layer registers this so timer-driven changes get broadcast. */
@@ -118,6 +135,16 @@ export class Table {
   /** Force a durable checkpoint now (e.g. right after a table is created). */
   persistNow(): void {
     this.onPersist();
+  }
+  /**
+   * Cancel every pending timer. Called when the table is removed so an orphaned
+   * action/bot timer or a queued auto-deal can't fire on the dead object — which
+   * would run `onPersist` (still wired) and re-save the row AFTER its delete,
+   * resurrecting the closed table on the next boot.
+   */
+  dispose(): void {
+    this.disarm();
+    this.cancelAutoDeal();
   }
   timeBankOf(userId: string): number {
     return this.bankMs.get(userId) ?? this.config.timeBankMs;
@@ -289,6 +316,67 @@ export class Table {
     return this.lastHandNo !== null && this.handNo >= this.lastHandNo && !this.handInProgress();
   }
 
+  // ---- auto-deal / pause (host controls) -----------------------------------
+
+  /**
+   * Host turns auto-deal on/off. When on, the server deals each new hand
+   * automatically after a short beat (so results are readable) as long as ≥2
+   * players have chips and the table isn't paused or ended. Toggling it on while
+   * the table sits idle between hands queues the next deal immediately.
+   */
+  setAutoDeal(byUserId: string, on: boolean): void {
+    if (!this.isHost(byUserId)) throw new Error("only the host can change auto-deal");
+    this.autoDeal = on;
+    if (on) this.scheduleAutoDealIfEnabled();
+    else this.cancelAutoDeal();
+    this.onPersist();
+  }
+
+  /**
+   * Host pauses/resumes the table. Pausing freezes the action clock (no
+   * countdown, no auto-fold) and cancels any pending auto-deal; resuming re-arms
+   * the current actor with a fresh grant and re-queues auto-deal if enabled.
+   */
+  setPaused(byUserId: string, on: boolean): void {
+    if (!this.isHost(byUserId)) throw new Error("only the host can pause the table");
+    if (this.paused === on) return;
+    this.paused = on;
+    if (on) {
+      this.disarm(); // freeze the clock — no timeout fires while paused
+      this.deadlineTs = null;
+      this.cancelAutoDeal();
+    } else {
+      this.arm(); // resume: re-arm the current actor (or the next bot)
+      this.scheduleAutoDealIfEnabled();
+    }
+    this.onPersist();
+  }
+
+  private cancelAutoDeal(): void {
+    if (this.autoDealTimer !== null) {
+      this.clock.cancel(this.autoDealTimer);
+      this.autoDealTimer = null;
+    }
+  }
+
+  /** Queue the next hand if auto-deal is on and the table is ready for one. */
+  private scheduleAutoDealIfEnabled(): void {
+    this.cancelAutoDeal();
+    if (!this.autoDeal || this.paused) return;
+    if (this.handInProgress() || this.sessionEnded()) return;
+    if (this.eligible().length < 2) return;
+    this.autoDealTimer = this.clock.schedule(AUTO_DEAL_DELAY_MS, () => {
+      this.autoDealTimer = null;
+      // Re-check every guard at fire time — the table may have paused, emptied,
+      // or already started a hand during the delay.
+      if (!this.autoDeal || this.paused) return;
+      if (this.handInProgress() || this.sessionEnded()) return;
+      if (this.eligible().length < 2) return;
+      this.dealNextHand();
+      this.onChange(); // broadcast the freshly-dealt hand
+    });
+  }
+
   private botDelayMs(): number {
     return BOT_MIN_DELAY_MS + cryptoRandomInt(BOT_MAX_DELAY_MS - BOT_MIN_DELAY_MS + 1);
   }
@@ -303,14 +391,24 @@ export class Table {
     return higher.length ? higher[0]! : seatNos[0]!;
   }
 
-  /** Start the next hand. `deckOverride` is for tests only. */
+  /** Host starts the next hand. `deckOverride` is for tests only. */
   startHand(byUserId: string, deckOverride?: Card[]): void {
     if (!this.isHost(byUserId)) throw new Error("only the host can start the hand");
+    this.dealNextHand(deckOverride);
+  }
+
+  /**
+   * Deal the next hand. The one place a hand begins — shared by the host's
+   * `startHand` and the server-driven auto-deal timer, so both run the identical
+   * guards + setup. `deckOverride` is for tests only.
+   */
+  private dealNextHand(deckOverride?: Card[]): void {
     if (this.handInProgress()) throw new Error("hand already in progress");
     if (this.lastHandNo !== null && this.handNo >= this.lastHandNo) throw new Error("the last hand has been played — settle up");
     const players = this.eligible();
     if (players.length < 2) throw new Error("need at least 2 players with chips");
 
+    this.cancelAutoDeal(); // a hand is starting — drop any queued auto-deal
     this.buttonSeat = this.nextButton(players.map((s) => s.seatNo));
     const deck = deckOverride ?? shuffle(FULL_DECK, cryptoRandomInt);
     this.handNo += 1;
@@ -349,6 +447,11 @@ export class Table {
 
   private arm(): void {
     this.disarm();
+    // Paused: the action clock is frozen — no countdown, no bot move, no timeout.
+    if (this.paused) {
+      this.deadlineTs = null;
+      return;
+    }
     if (!this.hand || this.hand.street === "complete" || this.hand.toAct === null) {
       this.deadlineTs = null;
       return;
@@ -426,6 +529,10 @@ export class Table {
     const contesting = h.players.filter((p) => p.status !== "folded");
     if (contesting.length > 1) for (const p of contesting) this.reveal.add(p.seat);
 
+    // Track the session's biggest pot for the end-of-session summary.
+    const handPot = h.players.reduce((a, p) => a + p.committedTotal, 0n);
+    if (handPot > this.biggestPot) this.biggestPot = handPot;
+
     // Hand completion is the durable checkpoint: archive the finished hand, then
     // persist the new seat stacks + hand number. (Only completed hands are ever
     // written — a mid-hand crash resumes from the previous checkpoint.)
@@ -439,6 +546,8 @@ export class Table {
       finalStacks: h.players.map((p) => ({ seat: p.seat, stack: p.stack.toString() })),
     });
     this.onPersist();
+    // If the host left auto-deal on, queue the next hand (unless paused/ended/short-handed).
+    this.scheduleAutoDealIfEnabled();
   }
 
   legalFor(userId: string): LegalActions | null {
@@ -493,6 +602,10 @@ export class Table {
       buttonSeat: this.buttonSeat,
       handNo: this.handNo,
       lastHandNo: this.lastHandNo,
+      startedTs: this.startedTs,
+      biggestPot: this.biggestPot,
+      autoDeal: this.autoDeal,
+      paused: this.paused,
       seats: [...this.seats.values()]
         .sort((a, b) => a.seatNo - b.seatNo)
         .map((s) => ({ seatNo: s.seatNo, userId: s.userId, name: s.name, stack: s.stack })),
@@ -511,6 +624,10 @@ export class Table {
     t.buttonSeat = snap.buttonSeat;
     t.handNo = snap.handNo;
     t.lastHandNo = snap.lastHandNo ?? null; // survive a restart so an ended session stays ended
+    t.startedTs = snap.startedTs ?? t.startedTs; // keep the original session start (legacy → now)
+    t.biggestPot = snap.biggestPot ?? 0n;
+    t.autoDeal = snap.autoDeal ?? false;
+    t.paused = snap.paused ?? false;
     for (const s of snap.seats) {
       t.seats.set(s.seatNo, { userId: s.userId, name: s.name, seatNo: s.seatNo, stack: s.stack });
       t.byUser.set(s.userId, s.seatNo);
@@ -537,6 +654,7 @@ export class Table {
       phase: !h ? "waiting" : h.street === "complete" ? "complete" : "playing",
       handNo: this.handNo,
       isHost: viewerId != null && this.hostUserId === viewerId,
+      seatNames: [...this.seats.values()].sort((a, b) => a.seatNo - b.seatNo).map((s) => s.name),
     };
   }
 
@@ -638,6 +756,10 @@ export class Table {
       isHost: this.isHost(userId),
       lastCall: this.lastHandNo !== null && !this.sessionEnded(),
       sessionEnded: this.sessionEnded(),
+      autoDeal: this.autoDeal,
+      paused: this.paused,
+      startedTs: this.startedTs,
+      biggestPot: n(this.biggestPot),
       seats,
       legal,
       payouts: this.lastPayouts
@@ -714,7 +836,9 @@ export class TableRegistry {
 
   /** Permanently remove a table (the owner closed it) — from memory and the store. */
   remove(id: string): void {
-    if (!this.tables.has(id)) return;
+    const t = this.tables.get(id);
+    if (!t) return;
+    t.dispose(); // kill pending timers first, or a late fire would re-persist the row
     this.tables.delete(id);
     this.enqueue(id, () => this.store.deleteTable(id)); // ordered after any pending saves
   }

@@ -1,15 +1,18 @@
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { checkGate, gateLogin } from "./api";
-import { Dock, Home, OvalTable, PrimaryBtn, SeatPicker, Settings, Settle } from "./components";
-import { connect, enterLobby, landing, setName } from "./socket";
+import { Dock, Home, HostControls, OvalTable, PrimaryBtn, SeatPicker, SessionSummary, Settings, Settle } from "./components";
+import { connect, deleteTable, enterLobby, landing, setName } from "./socket";
 import { useStore } from "./store";
 import { itemV, screenV, staggerV, tap, toastV } from "./motion";
 import { loadThemeId, setTheme, type ThemeId } from "./themes";
 
+/** The overlay screens layered on top of the lobby/table. */
+type Screen = "table" | "settings" | "settle" | "host" | "summary";
+
 export function App() {
-  const { view, name, gated, mode } = useStore();
-  const [screen, setScreen] = useState<"table" | "settings" | "settle">("table");
+  const { view, name, gated, mode, watching } = useStore();
+  const [screen, setScreen] = useState<Screen>("table");
   const [theme, setThemeState] = useState<ThemeId>(loadThemeId());
   const desktop = useIsDesktop();
 
@@ -23,6 +26,13 @@ export function App() {
     });
   }, []);
 
+  // Returning to the lobby (left/closed table, invite miss) clears any overlay
+  // screen — otherwise a stale "settle"/"summary" would hijack the next table you
+  // join (its content ternary matches before the seat picker / table).
+  useEffect(() => {
+    if (mode === "lobby") setScreen("table");
+  }, [mode]);
+
   const pickTheme = (id: ThemeId) => {
     setTheme(id);
     setThemeState(id);
@@ -35,7 +45,7 @@ export function App() {
   if (gated === null) return <Splash>Loading…</Splash>;
   if (!gated) return <GateScreen />;
   if (!name) return <NameGate />;
-  return <AppShell desktop={desktop} screen={screen} setScreen={setScreen} theme={theme} pickTheme={pickTheme} view={view} mode={mode} />;
+  return <AppShell desktop={desktop} screen={screen} setScreen={setScreen} theme={theme} pickTheme={pickTheme} view={view} mode={mode} watching={watching} />;
 }
 
 function AppShell({
@@ -46,34 +56,74 @@ function AppShell({
   pickTheme,
   view,
   mode,
+  watching,
 }: {
   desktop: boolean;
-  screen: "table" | "settings" | "settle";
-  setScreen: React.Dispatch<React.SetStateAction<"table" | "settings" | "settle">>;
+  screen: Screen;
+  setScreen: React.Dispatch<React.SetStateAction<Screen>>;
   theme: ThemeId;
   pickTheme: (id: ThemeId) => void;
   view: ReturnType<typeof useStore.getState>["view"];
   mode: ReturnType<typeof useStore.getState>["mode"];
+  watching: boolean;
 }) {
   const inLobby = mode === "lobby";
+  const seated = !!view && view.youSeat !== null;
+  const subScreen = screen === "settings" || screen === "host" || screen === "summary" || screen === "settle";
+
+  // "Done — close session": the host ends the (ended) table for everyone; a guest
+  // returns to the lobby. A mid-session peek just drops back to the table.
+  const closeSettle = () => {
+    if (view?.sessionEnded) {
+      if (view.isHost) deleteTable();
+      else enterLobby();
+    }
+    setScreen("table");
+  };
+
   const screenKey =
-    screen === "settings" ? "settings" : screen === "settle" ? "settle" : inLobby ? "lobby" : !view ? "connecting" : view.youSeat === null ? "seatpicker" : "table";
+    screen === "settings"
+      ? "settings"
+      : screen === "summary"
+        ? "summary"
+        : screen === "settle"
+          ? "settle"
+          : screen === "host"
+            ? "host"
+            : inLobby
+              ? "lobby"
+              : !view
+                ? "connecting"
+                : view.youSeat === null
+                  ? watching
+                    ? "watch"
+                    : "seatpicker"
+                  : "table";
 
   const content =
     screen === "settings" ? (
       <Settings current={theme} onPick={pickTheme} onClose={() => setScreen("table")} view={view} />
+    ) : screen === "summary" && view ? (
+      <SessionSummary view={view} desktop={desktop} onSettle={() => setScreen("settle")} />
     ) : screen === "settle" && view ? (
-      <Settle view={view} onClose={() => setScreen("table")} />
+      <Settle view={view} desktop={desktop} onClose={closeSettle} />
+    ) : screen === "host" && view && view.isHost ? (
+      <HostControls view={view} desktop={desktop} onSettle={() => setScreen("summary")} />
     ) : inLobby ? (
       <Home desktop={desktop} />
     ) : !view ? (
       <Center>Connecting to the table…</Center>
-    ) : view.youSeat === null ? (
+    ) : view.youSeat === null && !watching ? (
       <SeatPicker view={view} desktop={desktop} />
+    ) : view.youSeat === null ? (
+      <>
+        <OvalTable view={view} desktop={desktop} />
+        <WatchBar onTakeSeat={() => useStore.setState({ watching: false })} />
+      </>
     ) : (
       <>
         <OvalTable view={view} desktop={desktop} />
-        <Dock view={view} onSettle={() => setScreen("settle")} />
+        <Dock view={view} desktop={desktop} onSettle={() => setScreen("settle")} onSummary={() => setScreen("summary")} onHost={() => setScreen("host")} />
       </>
     );
 
@@ -81,11 +131,12 @@ function AppShell({
     <motion.div className={desktop ? "felt-desk" : "felt-frame"} style={desktop ? undefined : { overflow: "hidden" }} variants={screenV} initial="initial" animate="animate" exit="exit">
       <div className="felt-blob" />
       <TopBar
-        inSettings={screen === "settings"}
-        onToggleSettings={() => setScreen((s) => (s === "settings" ? "table" : "settings"))}
-        onSettle={!inLobby && screen === "table" && view?.youSeat != null ? () => setScreen("settle") : undefined}
+        subScreen={subScreen}
+        onExit={() => setScreen("table")}
+        onOpenSettings={() => setScreen("settings")}
+        onHost={!subScreen && seated && view?.isHost ? () => setScreen("host") : undefined}
         tableLabel={inLobby ? "Lobby" : (view?.name ?? "Table")}
-        onBackToLobby={inLobby || screen !== "table" ? undefined : () => enterLobby()}
+        onBackToLobby={inLobby || subScreen ? undefined : () => enterLobby()}
       />
       <ErrorToast />
       {/* Screen swaps lobby ↔ seat picker ↔ table ↔ settings. The keyed child still
@@ -121,15 +172,17 @@ function useIsDesktop(): boolean {
 }
 
 function TopBar({
-  inSettings,
-  onToggleSettings,
-  onSettle,
+  subScreen,
+  onExit,
+  onOpenSettings,
+  onHost,
   tableLabel,
   onBackToLobby,
 }: {
-  inSettings: boolean;
-  onToggleSettings: () => void;
-  onSettle?: () => void;
+  subScreen: boolean;
+  onExit: () => void;
+  onOpenSettings: () => void;
+  onHost?: () => void;
   tableLabel: string;
   onBackToLobby?: () => void;
 }) {
@@ -161,21 +214,35 @@ function TopBar({
           </AnimatePresence>
         </div>
       </div>
-      <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
-        {onSettle && (
-          <motion.button whileTap={tap} onClick={onSettle} style={{ height: 30, borderRadius: 99, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", color: "var(--f-ink)", cursor: "pointer", fontSize: 13, fontWeight: 600, padding: "0 13px", whiteSpace: "nowrap" }}>
-            Settle up
+      <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+        {onHost && (
+          <motion.button whileTap={tap} onClick={onHost} aria-label="Host controls" style={{ height: 30, borderRadius: 99, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", color: "var(--f-accent)", cursor: "pointer", fontSize: 11, fontWeight: 800, letterSpacing: 0.5, padding: "0 12px", whiteSpace: "nowrap" }}>
+            HOST
           </motion.button>
         )}
         <span style={{ display: "inline-flex", alignItems: "center", gap: 7, fontSize: 11, color: "var(--f-muted)" }}>
           <motion.span animate={{ boxShadow: [`0 0 4px ${dot}`, `0 0 9px ${dot}`, `0 0 4px ${dot}`] }} transition={{ duration: 2.4, repeat: Infinity, ease: "easeInOut" }} style={{ width: 7, height: 7, borderRadius: 99, background: dot }} />
           {status}
         </span>
-        <motion.button whileTap={tap} onClick={onToggleSettings} aria-label="Settings" style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 32, height: 32, borderRadius: 99, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", color: "var(--f-ink)", cursor: "pointer", fontSize: 16 }}>
-          {inSettings ? "‹" : "⚙"}
+        <motion.button whileTap={tap} onClick={subScreen ? onExit : onOpenSettings} aria-label={subScreen ? "Back" : "Settings"} style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 32, height: 32, borderRadius: 99, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", color: "var(--f-ink)", cursor: "pointer", fontSize: 16 }}>
+          {subScreen ? "‹" : "⚙"}
         </motion.button>
       </div>
     </div>
+  );
+}
+
+/** Spectator action bar: watching a table without a seat — jump into the buy-in. */
+function WatchBar({ onTakeSeat }: { onTakeSeat: () => void }) {
+  return (
+    <motion.div className="felt-dock" variants={screenV} initial="initial" animate="animate" style={{ position: "relative", zIndex: 3, padding: "14px 16px calc(24px + env(safe-area-inset-bottom))", background: "var(--f-dock-fade)" }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+        <span style={{ fontSize: 13, color: "var(--f-muted)", fontWeight: 600 }}>Watching</span>
+        <div style={{ flex: "0 1 260px" }}>
+          <PrimaryBtn label="Take a seat →" onClick={onTakeSeat} />
+        </div>
+      </div>
+    </motion.div>
   );
 }
 
