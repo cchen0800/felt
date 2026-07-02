@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
+import { AnimatePresence, motion, useSpring, useTransform } from "framer-motion";
 import type { LobbyTableView, SeatView, TableView } from "@felt/protocol";
 import { act, createTable, joinTable, leave, sit, startHand, topUp } from "./socket";
 import { useStore } from "./store";
+import { dockV, itemV, snappy, soft, staggerV, tap } from "./motion";
 import { THEMES, type ThemeId } from "./themes";
 
 const SUIT: Record<string, string> = { c: "♣", d: "♦", h: "♥", s: "♠" };
@@ -18,35 +20,40 @@ export function PlayingCard({
   card,
   size = "md",
   tilt = 0,
+  delay = 0,
 }: {
   card?: string | null | "back";
   size?: CardSize;
   tilt?: number;
+  /** Stagger offset (s) so a row of cards deals one-by-one. */
+  delay?: number;
 }) {
   const d = DIMS[size];
-  const base: React.CSSProperties = {
-    width: d.w,
-    height: d.h,
-    borderRadius: d.r,
-    flex: "0 0 auto",
-    position: "relative",
-    transform: tilt ? `rotate(${tilt}deg)` : undefined,
+  const base: React.CSSProperties = { width: d.w, height: d.h, borderRadius: d.r, flex: "0 0 auto", position: "relative" };
+  // An empty slot never animates — it's just a placeholder.
+  if (!card)
+    return <div style={{ ...base, transform: tilt ? `rotate(${tilt}deg)` : undefined, background: "var(--f-slot)", border: "1px dashed var(--f-slot-border)" }} />;
+
+  // Dealt cards spring in from above, landing at their resting tilt.
+  const deal = {
+    initial: { opacity: 0, y: -16, scale: 0.86, rotateZ: tilt - 6 },
+    animate: { opacity: 1, y: 0, scale: 1, rotateZ: tilt },
+    transition: { type: "spring" as const, stiffness: 420, damping: 28, delay },
   };
-  if (!card) return <div style={{ ...base, background: "var(--f-slot)", border: "1px dashed var(--f-slot-border)" }} />;
   if (card === "back")
-    return <div style={{ ...base, background: "var(--f-back)", border: "1px solid var(--f-back-border)" }} />;
+    return <motion.div {...deal} style={{ ...base, background: "var(--f-back)", border: "1px solid var(--f-back-border)" }} />;
 
   const rank = card[0] === "T" ? "10" : card[0];
   const red = card[1] === "h" || card[1] === "d";
   const color = red ? "var(--f-card-red)" : "var(--f-card-ink)";
   return (
-    <div
+    <motion.div
+      {...deal}
       style={{
         ...base,
         background: "var(--f-card-face)",
         border: "var(--f-card-border)",
         boxShadow: size === "lg" ? "var(--f-hero-shadow)" : "var(--f-card-shadow)",
-        animation: "fDeal .45s both",
       }}
     >
       <span style={{ position: "absolute", top: d.pad - 2, left: d.pad, fontFamily: "var(--f-num-font)", fontWeight: 700, fontSize: d.rank, color }}>
@@ -55,8 +62,18 @@ export function PlayingCard({
       <span style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", fontSize: d.suit, color }}>
         {SUIT[card[1]!]}
       </span>
-    </div>
+    </motion.div>
   );
+}
+
+/** A number that springs to its new value (pot growing, stack changing). */
+function AnimatedNumber({ value, style }: { value: number; style?: React.CSSProperties }) {
+  const spring = useSpring(value, { stiffness: 130, damping: 26, mass: 0.6 });
+  useEffect(() => {
+    spring.set(value);
+  }, [value, spring]);
+  const text = useTransform(spring, (v) => Math.round(v).toLocaleString());
+  return <motion.span style={style}>{text}</motion.span>;
 }
 
 // ---------------- action timer ----------------
@@ -102,7 +119,7 @@ export function TurnTimer({ deadlineTs, serverNow, size = 30 }: { deadlineTs: nu
 export function SeatPod({ s, deadlineTs, serverNow }: { s: SeatView; deadlineTs?: number | null; serverNow?: number }) {
   const acting = s.isToAct;
   return (
-    <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 5, width: 66, opacity: s.status === "folded" ? 0.36 : 1 }}>
+    <motion.div layout initial={{ opacity: 0, scale: 0.8 }} animate={{ opacity: s.status === "folded" ? 0.36 : 1, scale: 1 }} transition={soft} style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 5, width: 66 }}>
       <div style={{ position: "relative", display: "flex", gap: 3 }}>
         {acting && deadlineTs != null && serverNow != null && (
           <div style={{ position: "absolute", right: -13, top: -13, zIndex: 3 }}>
@@ -112,22 +129,22 @@ export function SeatPod({ s, deadlineTs, serverNow }: { s: SeatView; deadlineTs?
         {s.hasCards ? (
           s.holeCards ? (
             <>
-              <PlayingCard card={s.holeCards[0]} size="sm" />
-              <PlayingCard card={s.holeCards[1]} size="sm" />
+              <PlayingCard card={s.holeCards[0]} size="sm" delay={0} />
+              <PlayingCard card={s.holeCards[1]} size="sm" delay={0.06} />
             </>
           ) : (
             <>
-              <PlayingCard card="back" size="sm" />
-              <PlayingCard card="back" size="sm" />
+              <PlayingCard card="back" size="sm" delay={0} />
+              <PlayingCard card="back" size="sm" delay={0.06} />
             </>
           )
         ) : (
           <div style={{ width: 63, height: 42 }} />
         )}
         {s.isButton && (
-          <span style={{ position: "absolute", right: -7, bottom: -6, width: 17, height: 17, borderRadius: 99, background: "var(--f-chip)", color: "var(--f-chip-ink)", fontSize: 9, fontWeight: 700, display: "flex", alignItems: "center", justifyContent: "center" }}>
+          <motion.span initial={{ scale: 0 }} animate={{ scale: 1 }} transition={snappy} style={{ position: "absolute", right: -7, bottom: -6, width: 17, height: 17, borderRadius: 99, background: "var(--f-chip)", color: "var(--f-chip-ink)", fontSize: 9, fontWeight: 700, display: "flex", alignItems: "center", justifyContent: "center" }}>
             D
-          </span>
+          </motion.span>
         )}
       </div>
       <div style={{ fontSize: 11, fontWeight: 600, color: acting ? "var(--f-accent)" : "var(--f-robby-name)", maxWidth: 72, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
@@ -144,14 +161,16 @@ export function SeatPod({ s, deadlineTs, serverNow }: { s: SeatView; deadlineTs?
           animation: acting ? "fPulse 1.6s ease-in-out infinite" : undefined,
         }}
       >
-        {s.stack.toLocaleString()}
+        <AnimatedNumber value={s.stack} />
       </div>
-      {s.committedThisRound > 0 && (
-        <div style={{ fontSize: 10, fontWeight: 700, color: "var(--f-chip-ink)", background: "var(--f-chip)", borderRadius: 99, padding: "1px 7px" }}>
-          {s.committedThisRound.toLocaleString()}
-        </div>
-      )}
-    </div>
+      <AnimatePresence>
+        {s.committedThisRound > 0 && (
+          <motion.div key="commit" initial={{ opacity: 0, scale: 0.5, y: -6 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.5 }} transition={snappy} style={{ fontSize: 10, fontWeight: 700, color: "var(--f-chip-ink)", background: "var(--f-chip)", borderRadius: 99, padding: "1px 7px" }}>
+            <AnimatedNumber value={s.committedThisRound} />
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </motion.div>
   );
 }
 
@@ -160,15 +179,15 @@ export function SeatPod({ s, deadlineTs, serverNow }: { s: SeatView; deadlineTs?
 export function Board({ view, desktop = false }: { view: TableView; desktop?: boolean }) {
   const slots = [0, 1, 2, 3, 4].map((i) => view.board[i] ?? null);
   const pot = (
-    <div style={{ fontSize: desktop ? 14 : 12, letterSpacing: 1.4, color: "var(--f-faint)", fontWeight: 600 }}>
-      {desktop && "TOTAL POT "}
-      {!desktop && "POT "}&nbsp;<span style={{ color: "var(--f-pot-num)", fontFamily: "var(--f-num-font)" }}>{view.pot.toLocaleString()}</span>
-    </div>
+    <motion.div layout style={{ fontSize: desktop ? 14 : 12, letterSpacing: 1.4, color: "var(--f-faint)", fontWeight: 600 }}>
+      {desktop ? "TOTAL POT " : "POT "}&nbsp;
+      <AnimatedNumber value={view.pot} style={{ color: "var(--f-pot-num)", fontFamily: "var(--f-num-font)" }} />
+    </motion.div>
   );
   const cards = (
     <div style={{ display: "flex", gap: desktop ? 9 : 7 }}>
       {slots.map((c, i) => (
-        <PlayingCard key={i} card={c} size={desktop ? "lg" : "md"} />
+        <PlayingCard key={i} card={c} size={desktop ? "lg" : "md"} delay={i < 3 ? i * 0.08 : 0} />
       ))}
     </div>
   );
@@ -227,16 +246,27 @@ export function OvalTable({ view, desktop = false }: { view: TableView; desktop?
     <div style={{ flex: 1, position: "relative", zIndex: 2 }}>
       <Felt desktop={desktop} />
       <div style={{ position: "absolute", inset: 0, zIndex: 1 }}>
-        {opponents.length === 0 && (
-          <div style={{ position: "absolute", top: desktop ? "18%" : "12%", left: 0, right: 0, textAlign: "center", fontSize: 12, color: "var(--f-faint)" }}>
-            No one else here yet — share the table.
-          </div>
-        )}
-        {opponents.map((s, i) => (
-          <div key={s.seatNo} style={{ position: "absolute", ...arcPos(i, opponents.length, desktop) }}>
-            <SeatPod s={s} deadlineTs={view.deadlineTs} serverNow={view.serverNow} />
-          </div>
-        ))}
+        <AnimatePresence>
+          {opponents.length === 0 && (
+            <motion.div key="empty" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} style={{ position: "absolute", top: desktop ? "18%" : "12%", left: 0, right: 0, textAlign: "center", fontSize: 12, color: "var(--f-faint)" }}>
+              No one else here yet — share the table.
+            </motion.div>
+          )}
+        </AnimatePresence>
+        <AnimatePresence>
+          {opponents.map((s, i) => (
+            <motion.div
+              key={s.seatNo}
+              initial={{ opacity: 0, scale: 0.7 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.7 }}
+              transition={soft}
+              style={{ position: "absolute", ...arcPos(i, opponents.length, desktop), transform: undefined, x: "-50%", y: "-50%" }}
+            >
+              <SeatPod s={s} deadlineTs={view.deadlineTs} serverNow={view.serverNow} />
+            </motion.div>
+          ))}
+        </AnimatePresence>
 
         <div style={{ position: "absolute", top: desktop ? "40%" : "43%", left: "50%", transform: "translate(-50%,-50%)" }}>
           <Board view={view} desktop={desktop} />
@@ -245,10 +275,11 @@ export function OvalTable({ view, desktop = false }: { view: TableView; desktop?
         {hero && (
           <div style={{ position: "absolute", bottom: desktop ? "3%" : 4, left: "50%", transform: "translateX(-50%)", display: "flex", flexDirection: "column", alignItems: "center", gap: 10 }}>
             <div style={{ display: "flex", gap: 10 }}>
-              <PlayingCard card={hero.holeCards?.[0] ?? (hero.hasCards ? "back" : null)} size="lg" tilt={-4} />
-              <PlayingCard card={hero.holeCards?.[1] ?? (hero.hasCards ? "back" : null)} size="lg" tilt={4} />
+              <PlayingCard card={hero.holeCards?.[0] ?? (hero.hasCards ? "back" : null)} size="lg" tilt={-4} delay={0} />
+              <PlayingCard card={hero.holeCards?.[1] ?? (hero.hasCards ? "back" : null)} size="lg" tilt={4} delay={0.06} />
             </div>
-            <div
+            <motion.div
+              layout
               style={{
                 display: "flex",
                 alignItems: "center",
@@ -264,10 +295,8 @@ export function OvalTable({ view, desktop = false }: { view: TableView; desktop?
                 <TurnTimer deadlineTs={view.deadlineTs} serverNow={view.serverNow} size={28} />
               )}
               <span style={{ fontSize: 12, fontWeight: 600 }}>{hero.name}</span>
-              <span style={{ fontSize: 13, fontWeight: 700, color: hero.isToAct ? "var(--f-accent)" : "var(--f-muted)", fontFamily: "var(--f-num-font)" }}>
-                {hero.stack.toLocaleString()}
-              </span>
-            </div>
+              <AnimatedNumber value={hero.stack} style={{ fontSize: 13, fontWeight: 700, color: hero.isToAct ? "var(--f-accent)" : "var(--f-muted)", fontFamily: "var(--f-num-font)" }} />
+            </motion.div>
           </div>
         )}
       </div>
@@ -296,12 +325,12 @@ function SeatControls({ view }: { view: TableView }) {
         aria-label="Rebuy amount"
         style={{ ...box, width: 76, padding: "9px 10px", fontSize: 13, fontFamily: "var(--f-num-font)", textAlign: "center", outline: "none" }}
       />
-      <button onClick={() => topUp(amt)} style={{ ...box, padding: "9px 16px", fontSize: 13, fontWeight: 700, cursor: "pointer", color: busted ? "var(--f-accent)" : "var(--f-ink)", borderColor: busted ? "var(--f-accent)" : "var(--f-surface-border)" }}>
+      <motion.button whileTap={tap} onClick={() => topUp(amt)} style={{ ...box, padding: "9px 16px", fontSize: 13, fontWeight: 700, cursor: "pointer", color: busted ? "var(--f-accent)" : "var(--f-ink)", borderColor: busted ? "var(--f-accent)" : "var(--f-surface-border)" }}>
         {busted ? "Rebuy" : "Add"} {amt.toLocaleString()}
-      </button>
-      <button onClick={() => leave()} style={{ ...box, padding: "9px 16px", fontSize: 13, fontWeight: 600, cursor: "pointer", color: "var(--f-muted)" }}>
+      </motion.button>
+      <motion.button whileTap={tap} onClick={() => leave()} style={{ ...box, padding: "9px 16px", fontSize: 13, fontWeight: 600, cursor: "pointer", color: "var(--f-muted)" }}>
         Leave
-      </button>
+      </motion.button>
     </div>
   );
 }
@@ -314,9 +343,9 @@ export function Dock({ view }: { view: TableView }) {
     const winners = Object.entries(view.payouts ?? {});
     return (
       <DockWrap>
-        <div style={{ textAlign: "center", fontSize: 14, color: "var(--f-muted)", marginBottom: 12 }}>
+        <motion.div initial={{ opacity: 0, scale: 0.9, y: 6 }} animate={{ opacity: 1, scale: 1, y: 0 }} transition={snappy} style={{ textAlign: "center", fontSize: 14, color: "var(--f-muted)", marginBottom: 12 }}>
           {winners.length ? `Seat ${Number(winners[0]![0]) + 1} wins ${winners[0]![1].toLocaleString()}` : "Hand complete"}
-        </div>
+        </motion.div>
         {view.isHost && <PrimaryBtn label="Deal next hand" onClick={() => startHand()} />}
         <SeatControls view={view} />
       </DockWrap>
@@ -381,9 +410,9 @@ function RaisePanel({ view, onClose }: { view: TableView; onClose: () => void })
   return (
     <DockWrap>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
-        <button onClick={onClose} style={{ background: "none", border: "none", color: "var(--f-muted)", fontSize: 13, cursor: "pointer" }}>
+        <motion.button whileTap={tap} onClick={onClose} style={{ background: "none", border: "none", color: "var(--f-muted)", fontSize: 13, cursor: "pointer" }}>
           ← back
-        </button>
+        </motion.button>
         <div style={{ fontSize: 22, fontWeight: 800, color: "var(--f-accent)", fontFamily: "var(--f-num-font)" }}>{amt.toLocaleString()}</div>
       </div>
       <div style={{ position: "relative", height: 60 }}>
@@ -447,15 +476,24 @@ export function SeatPicker({ view, desktop = false }: { view: TableView; desktop
             const occ = view.seats.find((s) => s.seatNo === seatNo);
             if (occ) return <div key={seatNo} style={pos}><SeatPod s={occ} /></div>;
             return (
-              <button key={seatNo} onClick={() => sit(seatNo, clampBuyIn(buyIn))} style={{ ...pos, background: "none", border: "none", cursor: "pointer", display: "flex", flexDirection: "column", alignItems: "center", gap: 6 }}>
+              <motion.button
+                key={seatNo}
+                initial={{ opacity: 0, scale: 0.5 }}
+                animate={{ opacity: 1, scale: 1 }}
+                transition={{ ...soft, delay: seatNo * 0.04 }}
+                whileHover={{ scale: 1.08 }}
+                whileTap={{ scale: 0.92 }}
+                onClick={() => sit(seatNo, clampBuyIn(buyIn))}
+                style={{ ...pos, transform: undefined, x: "-50%", y: "-50%", background: "none", border: "none", cursor: "pointer", display: "flex", flexDirection: "column", alignItems: "center", gap: 6 }}
+              >
                 <div style={{ width: 46, height: 46, borderRadius: 99, border: "1.5px dashed var(--f-slot-border)", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--f-muted)", fontSize: 22 }}>+</div>
                 <div style={{ fontSize: 10, color: "var(--f-muted)", fontWeight: 600 }}>Seat {seatNo + 1}</div>
-              </button>
+              </motion.button>
             );
           })}
         </div>
       </div>
-      <div style={{ padding: "16px 16px 26px", background: "var(--f-dock-fade)" }}>
+      <motion.div variants={dockV} initial="initial" animate="animate" style={{ padding: "16px 16px 26px", background: "var(--f-dock-fade)" }}>
         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
             <span style={{ fontSize: 13, color: "var(--f-faint)" }}>Buy-in</span>
@@ -470,7 +508,7 @@ export function SeatPicker({ view, desktop = false }: { view: TableView; desktop
             {view.minBuyIn.toLocaleString()}–{view.maxBuyIn.toLocaleString()} · tap a seat
           </div>
         </div>
-      </div>
+      </motion.div>
     </div>
   );
 }
@@ -489,23 +527,37 @@ export function Home({ desktop = false }: { desktop?: boolean }) {
             <div style={{ fontSize: 24, fontWeight: 700, letterSpacing: -0.5, fontFamily: "var(--f-brand-font)", fontStyle: "var(--f-brand-style)", color: "var(--f-brand-color)" }}>Tables</div>
             <div style={{ fontSize: 12, color: "var(--f-muted)" }}>{lobby === null ? "Loading…" : `${lobby.length} live`}</div>
           </div>
-          {!creating && (
-            <button onClick={() => setCreating(true)} style={{ padding: "10px 16px", borderRadius: 12, background: "var(--f-primary)", color: "var(--f-primary-ink)", border: "none", fontSize: 14, fontWeight: 700, cursor: "pointer", boxShadow: "var(--f-primary-shadow)" }}>
-              + New table
-            </button>
-          )}
+          <AnimatePresence>
+            {!creating && (
+              <motion.button
+                key="new"
+                initial={{ opacity: 0, scale: 0.9 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.9 }}
+                whileTap={tap}
+                onClick={() => setCreating(true)}
+                style={{ padding: "10px 16px", borderRadius: 12, background: "var(--f-primary)", color: "var(--f-primary-ink)", border: "none", fontSize: 14, fontWeight: 700, cursor: "pointer", boxShadow: "var(--f-primary-shadow)" }}
+              >
+                + New table
+              </motion.button>
+            )}
+          </AnimatePresence>
         </div>
 
-        {creating && <CreateForm onClose={() => setCreating(false)} />}
+        <AnimatePresence>{creating && <CreateForm key="create" onClose={() => setCreating(false)} />}</AnimatePresence>
 
-        <div style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: creating ? 18 : 0 }}>
-          {lobby !== null && lobby.length === 0 && !creating && (
-            <div style={{ textAlign: "center", color: "var(--f-faint)", fontSize: 14, padding: "44px 0" }}>No tables yet — create the first one.</div>
-          )}
-          {(lobby ?? []).map((t) => (
-            <LobbyRow key={t.id} t={t} />
-          ))}
-        </div>
+        <motion.div variants={staggerV} initial="initial" animate="animate" style={{ display: "flex", flexDirection: "column", gap: 10, marginTop: creating ? 18 : 0 }}>
+          <AnimatePresence mode="popLayout">
+            {lobby !== null && lobby.length === 0 && !creating && (
+              <motion.div key="empty" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} style={{ textAlign: "center", color: "var(--f-faint)", fontSize: 14, padding: "44px 0" }}>
+                No tables yet — create the first one.
+              </motion.div>
+            )}
+            {(lobby ?? []).map((t) => (
+              <LobbyRow key={t.id} t={t} />
+            ))}
+          </AnimatePresence>
+        </motion.div>
       </div>
     </div>
   );
@@ -520,7 +572,14 @@ function LobbyRow({ t }: { t: LobbyTableView }) {
         ? { label: "Between hands", color: "var(--f-muted)" }
         : { label: "Open", color: "var(--f-status)" };
   return (
-    <button onClick={() => joinTable(t.id)} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, width: "100%", textAlign: "left", padding: "14px 16px", borderRadius: 14, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", color: "var(--f-ink)", cursor: "pointer" }}>
+    <motion.button
+      layout
+      variants={itemV}
+      whileHover={{ scale: 1.015, transition: snappy }}
+      whileTap={{ scale: 0.985 }}
+      onClick={() => joinTable(t.id)}
+      style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, width: "100%", textAlign: "left", padding: "14px 16px", borderRadius: 14, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", color: "var(--f-ink)", cursor: "pointer" }}
+    >
       <div style={{ minWidth: 0 }}>
         <div style={{ fontSize: 15, fontWeight: 700, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t.name}</div>
         <div style={{ fontSize: 12, color: "var(--f-muted)", fontFamily: "var(--f-num-font)", marginTop: 2 }}>
@@ -530,13 +589,15 @@ function LobbyRow({ t }: { t: LobbyTableView }) {
       <div style={{ display: "flex", alignItems: "center", gap: 12, flex: "none" }}>
         <div style={{ textAlign: "right" }}>
           <div style={{ fontSize: 13, fontWeight: 700, fontFamily: "var(--f-num-font)", color: full ? "var(--f-muted)" : "var(--f-ink)" }}>
-            {t.seated}/{t.maxSeats}
+            <AnimatedNumber value={t.seated} />/{t.maxSeats}
           </div>
-          <div style={{ fontSize: 10, fontWeight: 700, color: badge.color, letterSpacing: 0.3 }}>{badge.label}</div>
+          <AnimatePresence mode="wait">
+            <motion.div key={badge.label} initial={{ opacity: 0, y: 3 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -3 }} style={{ fontSize: 10, fontWeight: 700, color: badge.color, letterSpacing: 0.3 }}>{badge.label}</motion.div>
+          </AnimatePresence>
         </div>
         <span style={{ color: "var(--f-faint)", fontSize: 18 }}>›</span>
       </div>
-    </button>
+    </motion.button>
   );
 }
 
@@ -565,7 +626,8 @@ function CreateForm({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <div style={{ background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 16, padding: 16 }}>
+    <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={soft} style={{ overflow: "hidden" }}>
+      <div style={{ background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 16, padding: 16 }}>
       <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 12, color: "var(--f-ink)" }}>New table</div>
       <input
         autoFocus
@@ -584,16 +646,19 @@ function CreateForm({ onClose }: { onClose: () => void }) {
         <NumberField label="Min buy-in" value={minBuy} min={1} onChange={setMinBuy} />
         <NumberField label="Max buy-in" value={maxBuy} min={1} onChange={setMaxBuy} />
       </div>
-      {err && <div style={{ color: "#e2726b", fontSize: 12, marginTop: 12 }}>{err}</div>}
+      <AnimatePresence mode="wait">
+        {err && <motion.div key={err} initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} style={{ color: "#e2726b", fontSize: 12, marginTop: 12 }}>{err}</motion.div>}
+      </AnimatePresence>
       <div style={{ display: "flex", gap: 10, marginTop: 16 }}>
-        <button onClick={onClose} style={{ flex: 1, padding: "13px 0", borderRadius: 13, background: "transparent", border: "1px solid var(--f-surface-border)", color: "var(--f-muted)", fontSize: 14, fontWeight: 600, cursor: "pointer" }}>
+        <motion.button whileTap={tap} onClick={onClose} style={{ flex: 1, padding: "13px 0", borderRadius: 13, background: "transparent", border: "1px solid var(--f-surface-border)", color: "var(--f-muted)", fontSize: 14, fontWeight: 600, cursor: "pointer" }}>
           Cancel
-        </button>
+        </motion.button>
         <div style={{ flex: 2 }}>
           <PrimaryBtn disabled={!!err} label="Create table" onClick={submit} />
         </div>
       </div>
-    </div>
+      </div>
+    </motion.div>
   );
 }
 
@@ -629,20 +694,22 @@ export function Settings({ current, onPick, onClose }: { current: ThemeId; onPic
         Settings
       </div>
       <div style={{ fontSize: 12, color: "var(--f-muted)", marginBottom: 20 }}>Table theme</div>
-      <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+      <motion.div variants={staggerV} initial="initial" animate="animate" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
         {(Object.keys(THEMES) as ThemeId[]).map((id) => (
-          <button key={id} onClick={() => onPick(id)} style={{ display: "flex", alignItems: "center", gap: 14, padding: 12, borderRadius: 16, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", cursor: "pointer", textAlign: "left" }}>
+          <motion.button key={id} variants={itemV} whileTap={tap} whileHover={{ scale: 1.01 }} onClick={() => onPick(id)} style={{ display: "flex", alignItems: "center", gap: 14, padding: 12, borderRadius: 16, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", cursor: "pointer", textAlign: "left" }}>
             <div style={{ width: 64, height: 48, borderRadius: 10, flex: "none", ...swatch(id) }} />
             <div style={{ flex: 1 }}>
               <div style={{ fontSize: 14, fontWeight: 700, color: "var(--f-ink)" }}>{THEMES[id].label}</div>
               <div style={{ fontSize: 11, color: "var(--f-muted)" }}>{THEMES[id].sub}</div>
             </div>
-            {current === id && (
-              <div style={{ width: 22, height: 22, borderRadius: 99, background: "var(--f-accent)", color: "var(--f-accent-ink)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 13, fontWeight: 800 }}>✓</div>
-            )}
-          </button>
+            <AnimatePresence>
+              {current === id && (
+                <motion.div key="check" initial={{ scale: 0, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0, opacity: 0 }} transition={snappy} style={{ width: 22, height: 22, borderRadius: 99, background: "var(--f-accent)", color: "var(--f-accent-ink)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 13, fontWeight: 800 }}>✓</motion.div>
+              )}
+            </AnimatePresence>
+          </motion.button>
         ))}
-      </div>
+      </motion.div>
       <div style={{ marginTop: 26 }}>
         <PrimaryBtn label="Back to table" onClick={onClose} />
       </div>
@@ -654,32 +721,32 @@ export function Settings({ current, onPick, onClose }: { current: ThemeId; onPic
 
 function DockWrap({ children }: { children: React.ReactNode }) {
   return (
-    <div className="felt-dock" style={{ position: "relative", zIndex: 3, padding: "14px 16px 24px", background: "var(--f-dock-fade)" }}>
+    <motion.div className="felt-dock" variants={dockV} initial="initial" animate="animate" style={{ position: "relative", zIndex: 3, padding: "14px 16px 24px", background: "var(--f-dock-fade)" }}>
       {children}
-    </div>
+    </motion.div>
   );
 }
 
 export function PrimaryBtn({ label, onClick, grow, disabled }: { label: string; onClick: () => void; grow?: boolean; disabled?: boolean }) {
   return (
-    <button onClick={onClick} disabled={disabled} style={{ width: grow ? undefined : "100%", flex: grow ? 1.2 : undefined, padding: "14px 0", borderRadius: 14, background: "var(--f-primary)", color: "var(--f-primary-ink)", border: "none", fontSize: 15, fontWeight: 700, cursor: disabled ? "default" : "pointer", boxShadow: "var(--f-primary-shadow)", opacity: disabled ? 0.5 : 1, transition: "opacity .18s ease" }}>
+    <motion.button whileTap={disabled ? undefined : tap} onClick={onClick} disabled={disabled} style={{ width: grow ? undefined : "100%", flex: grow ? 1.2 : undefined, padding: "14px 0", borderRadius: 14, background: "var(--f-primary)", color: "var(--f-primary-ink)", border: "none", fontSize: 15, fontWeight: 700, cursor: disabled ? "default" : "pointer", boxShadow: "var(--f-primary-shadow)", opacity: disabled ? 0.5 : 1, transition: "opacity .18s ease" }}>
       {label}
-    </button>
+    </motion.button>
   );
 }
 
 function SecondaryBtn({ label, onClick }: { label: string; onClick: () => void }) {
   return (
-    <button onClick={onClick} style={{ flex: 1, padding: "14px 0", borderRadius: 13, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", color: "var(--f-ink)", fontSize: 14, fontWeight: 600, cursor: "pointer" }}>
+    <motion.button whileTap={tap} onClick={onClick} style={{ flex: 1, padding: "14px 0", borderRadius: 13, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", color: "var(--f-ink)", fontSize: 14, fontWeight: 600, cursor: "pointer" }}>
       {label}
-    </button>
+    </motion.button>
   );
 }
 
 function Chip({ label, onClick }: { label: string; onClick: () => void }) {
   return (
-    <button onClick={onClick} style={{ flex: 1, padding: "9px 0", borderRadius: 9, background: "transparent", border: "1px solid var(--f-surface-border)", color: "var(--f-ink)", fontSize: 12, fontWeight: 600, cursor: "pointer" }}>
+    <motion.button whileTap={tap} onClick={onClick} style={{ flex: 1, padding: "9px 0", borderRadius: 9, background: "transparent", border: "1px solid var(--f-surface-border)", color: "var(--f-ink)", fontSize: 12, fontWeight: 600, cursor: "pointer" }}>
       {label}
-    </button>
+    </motion.button>
   );
 }

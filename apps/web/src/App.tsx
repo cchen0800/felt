@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
 import { checkGate, gateLogin } from "./api";
 import { Dock, Home, OvalTable, PrimaryBtn, SeatPicker, Settings } from "./components";
 import { connect, enterLobby, setName } from "./socket";
 import { useStore } from "./store";
+import { itemV, screenV, staggerV, tap, toastV } from "./motion";
 import { loadThemeId, setTheme, type ThemeId } from "./themes";
 
 export function App() {
@@ -26,11 +28,37 @@ export function App() {
     setThemeState(id);
   };
 
+  // Plain early-returns for the top-level splash → gate → name → app states.
+  // (A root AnimatePresence mode="wait" here froze mid-exit on the splash→app
+  // swap under React 19 StrictMode — see HANDOFF.md. The transitions that matter
+  // live in AppShell's inner AnimatePresence.)
   if (gated === null) return <Splash>Loading…</Splash>;
   if (!gated) return <GateScreen />;
   if (!name) return <NameGate />;
+  return <AppShell desktop={desktop} screen={screen} setScreen={setScreen} theme={theme} pickTheme={pickTheme} view={view} mode={mode} />;
+}
 
+function AppShell({
+  desktop,
+  screen,
+  setScreen,
+  theme,
+  pickTheme,
+  view,
+  mode,
+}: {
+  desktop: boolean;
+  screen: "table" | "settings";
+  setScreen: React.Dispatch<React.SetStateAction<"table" | "settings">>;
+  theme: ThemeId;
+  pickTheme: (id: ThemeId) => void;
+  view: ReturnType<typeof useStore.getState>["view"];
+  mode: ReturnType<typeof useStore.getState>["mode"];
+}) {
   const inLobby = mode === "lobby";
+  const screenKey =
+    screen === "settings" ? "settings" : inLobby ? "lobby" : !view ? "connecting" : view.youSeat === null ? "seatpicker" : "table";
+
   const content =
     screen === "settings" ? (
       <Settings current={theme} onPick={pickTheme} onClose={() => setScreen("table")} />
@@ -47,8 +75,8 @@ export function App() {
       </>
     );
 
-  const inner = (
-    <>
+  return (
+    <motion.div className={desktop ? "felt-desk" : "felt-frame"} style={desktop ? undefined : { overflow: "hidden" }} variants={screenV} initial="initial" animate="animate" exit="exit">
       <div className="felt-blob" />
       <TopBar
         inSettings={screen === "settings"}
@@ -57,14 +85,20 @@ export function App() {
         onBackToLobby={inLobby || screen === "settings" ? undefined : () => enterLobby()}
       />
       <ErrorToast />
-      {content}
-    </>
-  );
-
-  return desktop ? (
-    <div className="felt-desk">{inner}</div>
-  ) : (
-    <div className="felt-frame" style={{ overflow: "hidden" }}>{inner}</div>
+      {/* Inner AnimatePresence swaps lobby ↔ seat picker ↔ table ↔ settings. */}
+      <AnimatePresence mode="wait">
+        <motion.div
+          key={screenKey}
+          variants={screenV}
+          initial="initial"
+          animate="animate"
+          exit="exit"
+          style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0, position: "relative" }}
+        >
+          {content}
+        </motion.div>
+      </AnimatePresence>
+    </motion.div>
   );
 }
 
@@ -96,24 +130,37 @@ function TopBar({
   return (
     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "20px 22px 8px", position: "relative", zIndex: 6, flex: "none" }}>
       <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-        {onBackToLobby && (
-          <button onClick={onBackToLobby} aria-label="Back to lobby" style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 30, height: 30, borderRadius: 99, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", color: "var(--f-ink)", cursor: "pointer", fontSize: 17 }}>
-            ‹
-          </button>
-        )}
+        <AnimatePresence>
+          {onBackToLobby && (
+            <motion.button
+              key="back"
+              onClick={onBackToLobby}
+              aria-label="Back to lobby"
+              initial={{ opacity: 0, width: 0, marginRight: -10 }}
+              animate={{ opacity: 1, width: 30, marginRight: 0 }}
+              exit={{ opacity: 0, width: 0, marginRight: -10 }}
+              whileTap={tap}
+              style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 30, height: 30, flex: "none", borderRadius: 99, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", color: "var(--f-ink)", cursor: "pointer", fontSize: 17, overflow: "hidden" }}
+            >
+              ‹
+            </motion.button>
+          )}
+        </AnimatePresence>
         <div style={{ display: "flex", alignItems: "baseline", gap: 9 }}>
           <span style={{ fontSize: 23, fontWeight: 700, letterSpacing: -0.4, fontFamily: "var(--f-brand-font)", fontStyle: "var(--f-brand-style)", color: "var(--f-brand-color)" }}>Felt</span>
-          <span style={{ fontSize: 11, color: "var(--f-faint)", fontFamily: "var(--f-num-font)", maxWidth: 140, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{tableLabel}</span>
+          <AnimatePresence mode="wait">
+            <motion.span key={tableLabel} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} style={{ fontSize: 11, color: "var(--f-faint)", fontFamily: "var(--f-num-font)", maxWidth: 140, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{tableLabel}</motion.span>
+          </AnimatePresence>
         </div>
       </div>
       <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
         <span style={{ display: "inline-flex", alignItems: "center", gap: 7, fontSize: 11, color: "var(--f-muted)" }}>
-          <span style={{ width: 7, height: 7, borderRadius: 99, background: dot, boxShadow: `0 0 8px ${dot}` }} />
+          <motion.span animate={{ boxShadow: [`0 0 4px ${dot}`, `0 0 9px ${dot}`, `0 0 4px ${dot}`] }} transition={{ duration: 2.4, repeat: Infinity, ease: "easeInOut" }} style={{ width: 7, height: 7, borderRadius: 99, background: dot }} />
           {status}
         </span>
-        <button onClick={onToggleSettings} aria-label="Settings" style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 32, height: 32, borderRadius: 99, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", color: "var(--f-ink)", cursor: "pointer", fontSize: 16 }}>
+        <motion.button whileTap={tap} onClick={onToggleSettings} aria-label="Settings" style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 32, height: 32, borderRadius: 99, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", color: "var(--f-ink)", cursor: "pointer", fontSize: 16 }}>
           {inSettings ? "‹" : "⚙"}
-        </button>
+        </motion.button>
       </div>
     </div>
   );
@@ -143,14 +190,14 @@ function GateScreen() {
 
   return (
     <Gate>
-      <div style={{ fontSize: 46, fontWeight: 700, letterSpacing: -1.2, fontFamily: "var(--f-brand-font)", fontStyle: "var(--f-brand-style)", color: "var(--f-brand-color)" }}>Felt</div>
-      <div style={{ fontSize: 14, color: "var(--f-muted)", textAlign: "center", maxWidth: 250, lineHeight: 1.5, marginBottom: 2 }}>Private No-Limit Hold'em with friends.</div>
-      <input autoFocus value={name} placeholder="Your name" maxLength={24} onChange={(e) => setName(e.target.value)} style={input} />
-      <input type="password" value={pw} placeholder="Table password" onChange={(e) => setPw(e.target.value)} onKeyDown={(e) => e.key === "Enter" && submit()} style={input} />
-      {err && <div style={{ color: "#e2726b", fontSize: 13 }}>{err}</div>}
-      <button disabled={!ready} onClick={submit} style={{ width: "100%", maxWidth: 320, padding: 16, borderRadius: 16, background: ready ? "var(--f-primary)" : "var(--f-surface)", color: ready ? "var(--f-primary-ink)" : "var(--f-faint)", border: "none", fontSize: 15, fontWeight: 700, cursor: ready ? "pointer" : "default", boxShadow: ready ? "var(--f-primary-shadow)" : "none" }}>
+      <motion.div variants={itemV} style={{ fontSize: 46, fontWeight: 700, letterSpacing: -1.2, fontFamily: "var(--f-brand-font)", fontStyle: "var(--f-brand-style)", color: "var(--f-brand-color)" }}>Felt</motion.div>
+      <motion.div variants={itemV} style={{ fontSize: 14, color: "var(--f-muted)", textAlign: "center", maxWidth: 250, lineHeight: 1.5, marginBottom: 2 }}>Private No-Limit Hold'em with friends.</motion.div>
+      <motion.input variants={itemV} autoFocus value={name} placeholder="Your name" maxLength={24} onChange={(e) => setName(e.target.value)} style={input} />
+      <motion.input variants={itemV} type="password" value={pw} placeholder="Table password" onChange={(e) => setPw(e.target.value)} onKeyDown={(e) => e.key === "Enter" && submit()} style={input} />
+      <AnimatePresence>{err && <motion.div initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} style={{ color: "#e2726b", fontSize: 13 }}>{err}</motion.div>}</AnimatePresence>
+      <motion.button variants={itemV} whileTap={ready ? tap : undefined} disabled={!ready} onClick={submit} style={{ width: "100%", maxWidth: 320, padding: 16, borderRadius: 16, background: ready ? "var(--f-primary)" : "var(--f-surface)", color: ready ? "var(--f-primary-ink)" : "var(--f-faint)", border: "none", fontSize: 15, fontWeight: 700, cursor: ready ? "pointer" : "default", boxShadow: ready ? "var(--f-primary-shadow)" : "none" }}>
         {busy ? "Checking…" : "Enter lobby →"}
-      </button>
+      </motion.button>
     </Gate>
   );
 }
@@ -165,23 +212,23 @@ function NameGate() {
   const input: React.CSSProperties = { width: "100%", maxWidth: 300, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 16, color: "var(--f-ink)", padding: 16, fontSize: 16, textAlign: "center", outline: "none" };
   return (
     <Gate>
-      <div style={{ fontSize: 46, fontWeight: 700, letterSpacing: -1.2, fontFamily: "var(--f-brand-font)", fontStyle: "var(--f-brand-style)", color: "var(--f-brand-color)" }}>Felt</div>
-      <input autoFocus value={value} placeholder="Your name" maxLength={24} onChange={(e) => setValue(e.target.value)} onKeyDown={(e) => e.key === "Enter" && go()} style={input} />
-      <div style={{ width: "100%", maxWidth: 300 }}>
+      <motion.div variants={itemV} style={{ fontSize: 46, fontWeight: 700, letterSpacing: -1.2, fontFamily: "var(--f-brand-font)", fontStyle: "var(--f-brand-style)", color: "var(--f-brand-color)" }}>Felt</motion.div>
+      <motion.input variants={itemV} autoFocus value={value} placeholder="Your name" maxLength={24} onChange={(e) => setValue(e.target.value)} onKeyDown={(e) => e.key === "Enter" && go()} style={input} />
+      <motion.div variants={itemV} style={{ width: "100%", maxWidth: 300 }}>
         <PrimaryBtn label="Enter lobby →" onClick={go} />
-      </div>
+      </motion.div>
     </Gate>
   );
 }
 
 function Gate({ children }: { children: React.ReactNode }) {
   return (
-    <div className="felt-frame" style={{ overflow: "hidden" }}>
+    <motion.div className="felt-frame" style={{ overflow: "hidden" }} variants={screenV} initial="initial" animate="animate" exit="exit">
       <div className="felt-blob" />
-      <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 18, padding: 24, position: "relative", zIndex: 2 }}>
+      <motion.div variants={staggerV} initial="initial" animate="animate" style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 18, padding: 24, position: "relative", zIndex: 2 }}>
         {children}
-      </div>
-    </div>
+      </motion.div>
+    </motion.div>
   );
 }
 
@@ -194,14 +241,21 @@ function ErrorToast() {
     const id = setTimeout(() => useStore.setState({ error: null }), 4000);
     return () => clearTimeout(id);
   }, [error]);
-  if (!error) return null;
   return (
-    <div
-      onClick={() => useStore.setState({ error: null })}
-      style={{ position: "fixed", top: 68, left: "50%", transform: "translateX(-50%)", zIndex: 30, maxWidth: "90%", background: "var(--f-surface)", border: "1px solid #e2726b", color: "var(--f-ink)", borderRadius: 12, padding: "10px 16px", fontSize: 13, fontWeight: 600, boxShadow: "0 10px 28px rgba(0,0,0,.45)", cursor: "pointer" }}
-    >
-      {error}
-    </div>
+    <AnimatePresence>
+      {error && (
+        <motion.div
+          variants={toastV}
+          initial="initial"
+          animate="animate"
+          exit="exit"
+          onClick={() => useStore.setState({ error: null })}
+          style={{ position: "fixed", top: 68, left: "50%", x: "-50%", zIndex: 30, maxWidth: "90%", background: "var(--f-surface)", border: "1px solid #e2726b", color: "var(--f-ink)", borderRadius: 12, padding: "10px 16px", fontSize: 13, fontWeight: 600, boxShadow: "0 10px 28px rgba(0,0,0,.45)", cursor: "pointer" }}
+        >
+          {error}
+        </motion.div>
+      )}
+    </AnimatePresence>
   );
 }
 
@@ -210,5 +264,9 @@ function Center({ children }: { children: React.ReactNode }) {
 }
 
 function Splash({ children }: { children: React.ReactNode }) {
-  return <div style={{ minHeight: "100dvh", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--f-faint)", fontSize: 14 }}>{children}</div>;
+  return (
+    <motion.div variants={screenV} initial="initial" animate="animate" exit="exit" style={{ minHeight: "100dvh", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--f-faint)", fontSize: 14 }}>
+      {children}
+    </motion.div>
+  );
 }

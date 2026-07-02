@@ -23,6 +23,11 @@ export default defineConfig({
       },
     }),
   ],
+  // In the pnpm workspace, framer-motion can resolve a second copy of React,
+  // which triggers "Invalid hook call" and blanks the app. Force a single copy.
+  resolve: {
+    dedupe: ["react", "react-dom"],
+  },
   server: {
     port: 5173,
     proxy: {
