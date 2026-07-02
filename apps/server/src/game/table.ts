@@ -9,7 +9,7 @@ import {
   type HandState,
   type LegalActions,
 } from "@felt/engine";
-import type { LegalView, LobbyTableView as LobbyView, SeatView, TableView } from "@felt/protocol";
+import type { LegalView, LobbyTableView as LobbyView, SeatView, SettleView, TableView } from "@felt/protocol";
 import { realClock, type Clock, type TimerHandle } from "./clock";
 import { InMemoryGameStore, type GameStore, type HandArchive, type TableSnapshot } from "./gameStore";
 import { SessionLedger, type Settlement } from "./ledger";
@@ -63,6 +63,7 @@ export class Table {
 
   private seats = new Map<number, Seat>();
   private byUser = new Map<string, number>();
+  private names = new Map<string, string>(); // userId -> display name; kept for departed players so settle-up can still label them
   private lastPayouts: Record<number, bigint> | null = null;
   private reveal = new Set<number>();
   private ledger = new SessionLedger();
@@ -139,6 +140,7 @@ export class Table {
     if (buyIn > maxBuyIn(this.config)) throw new Error(`buy-in above the ${maxBuyIn(this.config)} maximum`);
     this.seats.set(seatNo, { userId, name, seatNo, stack: BigInt(buyIn) });
     this.byUser.set(userId, seatNo);
+    this.names.set(userId, name);
     this.ledger.buyIn(userId, BigInt(buyIn));
     if (!this.bankMs.has(userId)) this.bankMs.set(userId, this.config.timeBankMs);
     if (!this.hostUserId) this.hostUserId = userId; // first to sit hosts (Phase 1)
@@ -309,6 +311,31 @@ export class Table {
     return this.ledger.settlement(remaining);
   }
 
+  /** Client-facing settle-up: per-player nets + the minimized transfers, with
+   * display names (kept even for players who have left). Chips settle 1:1 with $. */
+  settleView(viewerId: string): SettleView {
+    const remaining: Record<string, bigint> = {};
+    for (const seat of this.seats.values()) remaining[seat.userId] = seat.stack;
+    const st = this.ledger.settlement(remaining);
+    const nameOf = (u: string): string => this.names.get(u) ?? u;
+    const players = Object.keys(st.net)
+      .map((u) => {
+        const seated = remaining[u] !== undefined;
+        return {
+          userId: u,
+          name: nameOf(u),
+          boughtIn: n(this.ledger.boughtIn(u)),
+          chips: n(seated ? remaining[u]! : this.ledger.cashedOut(u)),
+          net: n(st.net[u]!),
+          seated,
+          isYou: u === viewerId,
+        };
+      })
+      .sort((a, b) => b.net - a.net);
+    const transfers = st.transfers.map((t) => ({ from: nameOf(t.from), to: nameOf(t.to), amount: n(t.amount) }));
+    return { players, transfers, balanced: st.balanced };
+  }
+
   /**
    * The durable checkpoint: roster + seat stacks + ledger + hand number. It
    * never includes the live hand — those are voided on recovery — and only ever
@@ -342,6 +369,7 @@ export class Table {
     for (const s of snap.seats) {
       t.seats.set(s.seatNo, { userId: s.userId, name: s.name, seatNo: s.seatNo, stack: s.stack });
       t.byUser.set(s.userId, s.seatNo);
+      t.names.set(s.userId, s.name);
       t.bankMs.set(s.userId, snap.config.timeBankMs);
     }
     t.ledger = SessionLedger.fromEntries(snap.ledger);
@@ -450,6 +478,7 @@ export class Table {
       payouts: this.lastPayouts
         ? Object.fromEntries(Object.entries(this.lastPayouts).map(([k, v]) => [k, n(v)]))
         : undefined,
+      settlement: this.settleView(userId),
     };
   }
 }

@@ -742,6 +742,78 @@ export function Settings({ current, onPick, onClose }: { current: ThemeId; onPic
   );
 }
 
+// ---------------- settle-up ----------------
+
+/** Session settle-up: who's up/down and the minimized "who owes whom".
+ * Read-only view of the server's ledger; mark-paid is a local convenience. */
+export function Settle({ view, onClose }: { view: TableView; onClose: () => void }) {
+  const s = view.settlement;
+  const [paid, setPaid] = useState<Set<number>>(new Set());
+  const togglePaid = (i: number) =>
+    setPaid((prev) => {
+      const next = new Set(prev);
+      if (next.has(i)) next.delete(i);
+      else next.add(i);
+      return next;
+    });
+  const money = (v: number) => `$${Math.abs(v).toLocaleString()}`;
+  const sign = (v: number) => (v > 0 ? "+" : v < 0 ? "−" : "");
+  const netColor = (v: number) => (v > 0 ? "var(--f-status)" : v < 0 ? "#e2726b" : "var(--f-muted)");
+  const label: React.CSSProperties = { fontSize: 11, color: "var(--f-muted)", letterSpacing: ".08em", textTransform: "uppercase" };
+
+  return (
+    <div style={{ flex: 1, position: "relative", zIndex: 2, padding: "8px 20px 24px", overflowY: "auto" }}>
+      <div style={{ fontSize: 26, fontWeight: 700, letterSpacing: -0.5, margin: "6px 0 4px", fontFamily: "var(--f-brand-font)", fontStyle: "var(--f-brand-style)", color: "var(--f-brand-color)" }}>
+        Settle up
+      </div>
+      <div style={{ fontSize: 12, color: "var(--f-muted)", marginBottom: 20 }}>Chips settle 1:1 with dollars · no money moves through the app</div>
+
+      <motion.div variants={staggerV} initial="initial" animate="animate" style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+        {s.players.map((p) => (
+          <motion.div key={p.userId} variants={itemV} style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 14px", borderRadius: 14, background: p.isYou ? "var(--f-acting-bg)" : "var(--f-surface)", border: p.isYou ? "var(--f-acting-border)" : "1px solid var(--f-surface-border)" }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontSize: 14, fontWeight: 700, color: "var(--f-ink)" }}>
+                {p.name}
+                {p.isYou && <span style={{ color: "var(--f-accent)", fontWeight: 600 }}> · you</span>}
+                {!p.seated && <span style={{ color: "var(--f-faint)", fontWeight: 500 }}> · left</span>}
+              </div>
+              <div style={{ fontSize: 11, color: "var(--f-muted)", fontFamily: "var(--f-num-font)" }}>in {money(p.boughtIn)} · {p.seated ? "stack" : "took"} {money(p.chips)}</div>
+            </div>
+            <div style={{ fontSize: 16, fontWeight: 800, fontFamily: "var(--f-num-font)", color: netColor(p.net) }}>{sign(p.net)}{money(p.net)}</div>
+          </motion.div>
+        ))}
+      </motion.div>
+
+      <div style={{ ...label, margin: "26px 0 12px" }}>Who owes whom</div>
+      {!s.balanced ? (
+        <div style={{ padding: "12px 14px", borderRadius: 12, background: "var(--f-surface)", border: "1px solid #e2726b", color: "#e2726b", fontSize: 13 }}>
+          The ledger doesn't balance — hold off on settling. (Chips should always sum to zero; this flags a leak rather than rounding it away.)
+        </div>
+      ) : s.transfers.length === 0 ? (
+        <div style={{ padding: 14, borderRadius: 12, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", color: "var(--f-muted)", fontSize: 13, textAlign: "center" }}>All square — nobody owes anyone.</div>
+      ) : (
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          {s.transfers.map((t, i) => {
+            const done = paid.has(i);
+            return (
+              <motion.button key={i} whileTap={tap} onClick={() => togglePaid(i)} style={{ display: "flex", alignItems: "center", gap: 12, padding: "12px 14px", borderRadius: 14, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", cursor: "pointer", textAlign: "left", opacity: done ? 0.5 : 1, transition: "opacity .18s ease" }}>
+                <div style={{ width: 22, height: 22, borderRadius: 7, flex: "none", display: "flex", alignItems: "center", justifyContent: "center", border: done ? "none" : "1px solid var(--f-surface-border)", background: done ? "var(--f-status)" : "transparent", color: "#04120b", fontSize: 13, fontWeight: 800 }}>{done ? "✓" : ""}</div>
+                <div style={{ flex: 1, fontSize: 14, color: "var(--f-ink)", textDecoration: done ? "line-through" : "none" }}><b>{t.from}</b> <span style={{ color: "var(--f-muted)" }}>pays</span> <b>{t.to}</b></div>
+                <div style={{ fontSize: 15, fontWeight: 800, fontFamily: "var(--f-num-font)", color: done ? "var(--f-muted)" : "var(--f-accent)", textDecoration: done ? "line-through" : "none" }}>{money(t.amount)}</div>
+              </motion.button>
+            );
+          })}
+          <div style={{ fontSize: 11, color: "var(--f-faint)", textAlign: "center", marginTop: 4 }}>Tap a line once it's paid off-app (Venmo, cash, …).</div>
+        </div>
+      )}
+
+      <div style={{ marginTop: 26 }}>
+        <PrimaryBtn label="Back to table" onClick={onClose} />
+      </div>
+    </div>
+  );
+}
+
 // ---------------- primitives ----------------
 
 function DockWrap({ children }: { children: React.ReactNode }) {

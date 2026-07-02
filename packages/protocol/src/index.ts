@@ -79,6 +79,30 @@ export const LegalView = z
   .nullable();
 export type LegalView = z.infer<typeof LegalView>;
 
+/** One player's line in the settle-up ledger. Chips settle 1:1 with dollars. */
+export const SettlePlayer = z.object({
+  userId: z.string(),
+  name: z.string(),
+  boughtIn: z.number(), // total buy-ins + top-ups
+  chips: z.number(), // chips currently on the table (seated) or taken off (left)
+  net: z.number(), // signed result: + up, − down
+  seated: z.boolean(),
+  isYou: z.boolean(),
+});
+export type SettlePlayer = z.infer<typeof SettlePlayer>;
+
+/** A single "who owes whom" transfer; from/to are display names. */
+export const SettleTransfer = z.object({ from: z.string(), to: z.string(), amount: z.number() });
+export type SettleTransfer = z.infer<typeof SettleTransfer>;
+
+/** The session settle-up: per-player nets + the minimized set of transfers. */
+export const SettleView = z.object({
+  players: z.array(SettlePlayer),
+  transfers: z.array(SettleTransfer),
+  balanced: z.boolean(),
+});
+export type SettleView = z.infer<typeof SettleView>;
+
 export const TableView = z.object({
   tableId: z.string(),
   name: z.string(),
@@ -104,6 +128,8 @@ export const TableView = z.object({
   seats: z.array(SeatView),
   legal: LegalView,
   payouts: z.record(z.string(), z.number()).optional(),
+  /** Live settle-up: who's up/down and the minimized "who owes whom". */
+  settlement: SettleView,
 });
 export type TableView = z.infer<typeof TableView>;
 

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { checkGate, gateLogin } from "./api";
-import { Dock, Home, OvalTable, PrimaryBtn, SeatPicker, Settings } from "./components";
+import { Dock, Home, OvalTable, PrimaryBtn, SeatPicker, Settings, Settle } from "./components";
 import { connect, enterLobby, setName } from "./socket";
 import { useStore } from "./store";
 import { itemV, screenV, staggerV, tap, toastV } from "./motion";
@@ -9,7 +9,7 @@ import { loadThemeId, setTheme, type ThemeId } from "./themes";
 
 export function App() {
   const { view, name, gated, mode } = useStore();
-  const [screen, setScreen] = useState<"table" | "settings">("table");
+  const [screen, setScreen] = useState<"table" | "settings" | "settle">("table");
   const [theme, setThemeState] = useState<ThemeId>(loadThemeId());
   const desktop = useIsDesktop();
 
@@ -48,8 +48,8 @@ function AppShell({
   mode,
 }: {
   desktop: boolean;
-  screen: "table" | "settings";
-  setScreen: React.Dispatch<React.SetStateAction<"table" | "settings">>;
+  screen: "table" | "settings" | "settle";
+  setScreen: React.Dispatch<React.SetStateAction<"table" | "settings" | "settle">>;
   theme: ThemeId;
   pickTheme: (id: ThemeId) => void;
   view: ReturnType<typeof useStore.getState>["view"];
@@ -57,11 +57,13 @@ function AppShell({
 }) {
   const inLobby = mode === "lobby";
   const screenKey =
-    screen === "settings" ? "settings" : inLobby ? "lobby" : !view ? "connecting" : view.youSeat === null ? "seatpicker" : "table";
+    screen === "settings" ? "settings" : screen === "settle" ? "settle" : inLobby ? "lobby" : !view ? "connecting" : view.youSeat === null ? "seatpicker" : "table";
 
   const content =
     screen === "settings" ? (
       <Settings current={theme} onPick={pickTheme} onClose={() => setScreen("table")} />
+    ) : screen === "settle" && view ? (
+      <Settle view={view} onClose={() => setScreen("table")} />
     ) : inLobby ? (
       <Home desktop={desktop} />
     ) : !view ? (
@@ -81,8 +83,9 @@ function AppShell({
       <TopBar
         inSettings={screen === "settings"}
         onToggleSettings={() => setScreen((s) => (s === "settings" ? "table" : "settings"))}
+        onSettle={!inLobby && screen === "table" && view?.youSeat != null ? () => setScreen("settle") : undefined}
         tableLabel={inLobby ? "Lobby" : (view?.name ?? "Table")}
-        onBackToLobby={inLobby || screen === "settings" ? undefined : () => enterLobby()}
+        onBackToLobby={inLobby || screen !== "table" ? undefined : () => enterLobby()}
       />
       <ErrorToast />
       {/* Screen swaps lobby ↔ seat picker ↔ table ↔ settings. The keyed child still
@@ -120,11 +123,13 @@ function useIsDesktop(): boolean {
 function TopBar({
   inSettings,
   onToggleSettings,
+  onSettle,
   tableLabel,
   onBackToLobby,
 }: {
   inSettings: boolean;
   onToggleSettings: () => void;
+  onSettle?: () => void;
   tableLabel: string;
   onBackToLobby?: () => void;
 }) {
@@ -157,6 +162,11 @@ function TopBar({
         </div>
       </div>
       <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+        {onSettle && (
+          <motion.button whileTap={tap} onClick={onSettle} style={{ height: 30, borderRadius: 99, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", color: "var(--f-ink)", cursor: "pointer", fontSize: 13, fontWeight: 600, padding: "0 13px", whiteSpace: "nowrap" }}>
+            Settle up
+          </motion.button>
+        )}
         <span style={{ display: "inline-flex", alignItems: "center", gap: 7, fontSize: 11, color: "var(--f-muted)" }}>
           <motion.span animate={{ boxShadow: [`0 0 4px ${dot}`, `0 0 9px ${dot}`, `0 0 4px ${dot}`] }} transition={{ duration: 2.4, repeat: Infinity, ease: "easeInOut" }} style={{ width: 7, height: 7, borderRadius: 99, background: dot }} />
           {status}
