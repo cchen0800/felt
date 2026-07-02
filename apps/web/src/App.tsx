@@ -136,13 +136,13 @@ function TopBar({
               key="back"
               onClick={onBackToLobby}
               aria-label="Back to lobby"
-              initial={{ opacity: 0, width: 0, marginRight: -10 }}
-              animate={{ opacity: 1, width: 30, marginRight: 0 }}
-              exit={{ opacity: 0, width: 0, marginRight: -10 }}
+              initial={{ opacity: 0, x: -6 }}
+              animate={{ opacity: 1, x: 0 }}
+              exit={{ opacity: 0, x: -6 }}
               whileTap={tap}
-              style={{ display: "flex", alignItems: "center", justifyContent: "center", width: 30, height: 30, flex: "none", borderRadius: 99, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", color: "var(--f-ink)", cursor: "pointer", fontSize: 17, overflow: "hidden" }}
+              style={{ display: "flex", alignItems: "center", gap: 4, height: 30, flex: "none", borderRadius: 99, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", color: "var(--f-ink)", cursor: "pointer", fontSize: 13, fontWeight: 600, padding: "0 12px 0 9px", whiteSpace: "nowrap" }}
             >
-              ‹
+              <span style={{ fontSize: 18, lineHeight: 1, marginTop: -2 }}>‹</span> Lobby
             </motion.button>
           )}
         </AnimatePresence>
