@@ -60,6 +60,8 @@ export const SeatView = z.object({
   hasCards: z.boolean(),
   /** Present ONLY for you, or for a contesting player at showdown. */
   holeCards: z.array(z.string()).length(2).nullable(),
+  /** Human-readable best hand ("Two Pair", "Flush") — only at a contested showdown. */
+  handRank: z.string().nullable(),
   isYou: z.boolean(),
   isButton: z.boolean(),
   isToAct: z.boolean(),

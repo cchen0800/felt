@@ -1,6 +1,7 @@
 import {
   applyAction,
   createHand,
+  evaluate7,
   FULL_DECK,
   legalActions,
   shuffle,
@@ -424,6 +425,12 @@ export class Table {
           }
         }
 
+        // At a contested showdown, name the revealed best hand ("Two Pair", …).
+        let handRank: string | null = null;
+        if (h && h.street === "complete" && holeCards && h.board.length >= 3) {
+          handRank = evaluate7([...holeCards, ...h.board] as Card[]).name;
+        }
+
         return {
           seatNo: seat.seatNo,
           name: seat.name,
@@ -432,6 +439,7 @@ export class Table {
           status,
           hasCards,
           holeCards,
+          handRank,
           isYou,
           isButton: this.buttonSeat === seat.seatNo,
           isToAct: h ? h.toAct === seat.seatNo : false,

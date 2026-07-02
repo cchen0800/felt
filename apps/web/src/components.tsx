@@ -116,10 +116,11 @@ export function TurnTimer({ deadlineTs, serverNow, size = 30 }: { deadlineTs: nu
 
 // ---------------- seat pods ----------------
 
-export function SeatPod({ s, deadlineTs, serverNow }: { s: SeatView; deadlineTs?: number | null; serverNow?: number }) {
+export function SeatPod({ s, deadlineTs, serverNow, won }: { s: SeatView; deadlineTs?: number | null; serverNow?: number; won?: number }) {
   const acting = s.isToAct;
+  const winner = (won ?? 0) > 0;
   return (
-    <motion.div layout initial={{ opacity: 0, scale: 0.8 }} animate={{ opacity: s.status === "folded" ? 0.36 : 1, scale: 1 }} transition={soft} style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 5, width: 66 }}>
+    <motion.div layout initial={{ opacity: 0, scale: 0.8 }} animate={{ opacity: s.status === "folded" ? 0.36 : 1, scale: winner ? 1.06 : 1 }} transition={soft} style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 5, width: 66, filter: winner ? "drop-shadow(0 0 9px var(--f-accent))" : undefined }}>
       <div style={{ position: "relative", display: "flex", gap: 3 }}>
         {acting && deadlineTs != null && serverNow != null && (
           <div style={{ position: "absolute", right: -13, top: -13, zIndex: 3 }}>
@@ -147,7 +148,12 @@ export function SeatPod({ s, deadlineTs, serverNow }: { s: SeatView; deadlineTs?
           </motion.span>
         )}
       </div>
-      <div style={{ fontSize: 11, fontWeight: 600, color: acting ? "var(--f-accent)" : "var(--f-robby-name)", maxWidth: 72, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+      {s.handRank && (
+        <div style={{ fontSize: 8.5, fontWeight: 800, letterSpacing: 0.4, textTransform: "uppercase", color: winner ? "var(--f-accent)" : "var(--f-muted)", marginTop: 1, maxWidth: 72, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          {s.handRank}
+        </div>
+      )}
+      <div style={{ fontSize: 11, fontWeight: 600, color: winner || acting ? "var(--f-accent)" : "var(--f-robby-name)", maxWidth: 72, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
         {s.name}
       </div>
       <div
@@ -170,6 +176,11 @@ export function SeatPod({ s, deadlineTs, serverNow }: { s: SeatView; deadlineTs?
           </motion.div>
         )}
       </AnimatePresence>
+      {winner && (
+        <motion.div initial={{ opacity: 0, scale: 0.5, y: -4 }} animate={{ opacity: 1, scale: 1, y: 0 }} transition={snappy} style={{ fontSize: 10, fontWeight: 800, color: "var(--f-accent-ink)", background: "var(--f-accent)", borderRadius: 99, padding: "1px 8px" }}>
+          +{won!.toLocaleString()}
+        </motion.div>
+      )}
     </motion.div>
   );
 }
@@ -244,6 +255,7 @@ export function OvalTable({ view, desktop = false }: { view: TableView; desktop?
     .filter((s) => s.seatNo !== view.youSeat)
     .sort((a, b) => ((a.seatNo - heroSeat + 9) % 9) - ((b.seatNo - heroSeat + 9) % 9));
   const hero = view.seats.find((s) => s.seatNo === view.youSeat) ?? null;
+  const heroWon = hero && view.phase === "complete" ? view.payouts?.[String(hero.seatNo)] ?? 0 : 0;
 
   return (
     <div style={{ flex: 1, position: "relative", zIndex: 2 }}>
@@ -266,7 +278,7 @@ export function OvalTable({ view, desktop = false }: { view: TableView; desktop?
               transition={soft}
               style={{ position: "absolute", ...arcPos(i, opponents.length, desktop), transform: undefined, x: "-50%", y: "-50%" }}
             >
-              <SeatPod s={s} deadlineTs={view.deadlineTs} serverNow={view.serverNow} />
+              <SeatPod s={s} deadlineTs={view.deadlineTs} serverNow={view.serverNow} won={view.phase === "complete" ? view.payouts?.[String(s.seatNo)] : undefined} />
             </motion.div>
           ))}
         </AnimatePresence>
@@ -281,6 +293,11 @@ export function OvalTable({ view, desktop = false }: { view: TableView; desktop?
               <PlayingCard card={hero.holeCards?.[0] ?? (hero.hasCards ? "back" : null)} size="lg" tilt={-4} delay={0} />
               <PlayingCard card={hero.holeCards?.[1] ?? (hero.hasCards ? "back" : null)} size="lg" tilt={4} delay={0.06} />
             </div>
+            {hero.handRank && (
+              <div style={{ fontSize: 10, fontWeight: 800, letterSpacing: 0.5, textTransform: "uppercase", color: heroWon > 0 ? "var(--f-accent)" : "var(--f-muted)" }}>
+                {hero.handRank}
+              </div>
+            )}
             <motion.div
               layout
               style={{
@@ -292,6 +309,7 @@ export function OvalTable({ view, desktop = false }: { view: TableView; desktop?
                 borderRadius: 99,
                 padding: "6px 15px",
                 animation: hero.isToAct ? "fPulse 2s ease-in-out infinite" : undefined,
+                boxShadow: heroWon > 0 ? "0 0 16px -2px var(--f-accent)" : undefined,
               }}
             >
               {hero.isToAct && view.deadlineTs != null && (
@@ -299,6 +317,7 @@ export function OvalTable({ view, desktop = false }: { view: TableView; desktop?
               )}
               <span style={{ fontSize: 12, fontWeight: 600 }}>{hero.name}</span>
               <AnimatedNumber value={hero.stack} style={{ fontSize: 13, fontWeight: 700, color: hero.isToAct ? "var(--f-accent)" : "var(--f-muted)", fontFamily: "var(--f-num-font)" }} />
+              {heroWon > 0 && <span style={{ fontSize: 12, fontWeight: 800, color: "var(--f-accent)", fontFamily: "var(--f-num-font)" }}>+{heroWon.toLocaleString()}</span>}
             </motion.div>
           </div>
         )}
