@@ -3,7 +3,7 @@ import { AnimatePresence, motion, useSpring, useTransform } from "framer-motion"
 import type { LobbyTableView, SeatView, TableView } from "@kig/protocol";
 import { act, createTable, joinTable, leave, sit, startHand, topUp } from "./socket";
 import { useStore } from "./store";
-import { dockV, itemV, snappy, soft, staggerV, tap } from "./motion";
+import { betTrayRowV, betTrayV, dockV, itemV, quick, snappy, soft, staggerV, tap } from "./motion";
 import { THEMES, type ThemeId } from "./themes";
 
 const SUIT: Record<string, string> = { c: "♣", d: "♦", h: "♥", s: "♠" };
@@ -256,6 +256,9 @@ export function OvalTable({ view, desktop = false }: { view: TableView; desktop?
     .sort((a, b) => ((a.seatNo - heroSeat + 9) % 9) - ((b.seatNo - heroSeat + 9) % 9));
   const hero = view.seats.find((s) => s.seatNo === view.youSeat) ?? null;
   const heroWon = hero && view.phase === "complete" ? view.payouts?.[String(hero.seatNo)] ?? 0 : 0;
+  // When the hero's bet-sizing tray is open it pops up over this bottom-center
+  // area; fade the hero's cards + nameplate so they don't collide with it.
+  const betTray = useStore((s) => s.betTray);
 
   return (
     <div style={{ flex: 1, position: "relative", zIndex: 2 }}>
@@ -288,7 +291,7 @@ export function OvalTable({ view, desktop = false }: { view: TableView; desktop?
         </div>
 
         {hero && (
-          <div style={{ position: "absolute", bottom: desktop ? "3%" : 4, left: "50%", transform: "translateX(-50%)", display: "flex", flexDirection: "column", alignItems: "center", gap: 10 }}>
+          <motion.div animate={{ opacity: betTray ? 0 : 1 }} transition={quick} style={{ position: "absolute", bottom: desktop ? "3%" : 4, left: "50%", transform: "translateX(-50%)", display: "flex", flexDirection: "column", alignItems: "center", gap: 10, pointerEvents: betTray ? "none" : "auto" }}>
             <div style={{ display: "flex", gap: 10 }}>
               <PlayingCard card={hero.holeCards?.[0] ?? (hero.hasCards ? "back" : null)} size="lg" tilt={-4} delay={0} />
               <PlayingCard card={hero.holeCards?.[1] ?? (hero.hasCards ? "back" : null)} size="lg" tilt={4} delay={0.06} />
@@ -319,7 +322,7 @@ export function OvalTable({ view, desktop = false }: { view: TableView; desktop?
               <AnimatedNumber value={hero.stack} style={{ fontSize: 13, fontWeight: 700, color: hero.isToAct ? "var(--f-accent)" : "var(--f-muted)", fontFamily: "var(--f-num-font)" }} />
               {heroWon > 0 && <span style={{ fontSize: 12, fontWeight: 800, color: "var(--f-accent)", fontFamily: "var(--f-num-font)" }}>+{heroWon.toLocaleString()}</span>}
             </motion.div>
-          </div>
+          </motion.div>
         )}
       </div>
     </div>
@@ -359,12 +362,35 @@ function SeatControls({ view }: { view: TableView }) {
 
 export function Dock({ view }: { view: TableView }) {
   const [raising, setRaising] = useState(false);
+  const [amt, setAmt] = useState(0);
+  // Guard against a double-tap on "Bet" bleeding straight into the confirm tap:
+  // the button relabels in place to "Raise to X", so ignore the confirm for
+  // ~300ms after the tray opens (B1).
+  const [armed, setArmed] = useState(false);
   const legal = view.legal;
-  // Reset the bet-sizing panel whenever it's not our turn, so a new hand starts on the
+  const min = legal?.minRaiseTo ?? 0;
+  const max = legal?.maxRaiseTo ?? 0;
+  // Reset the bet-sizing tray whenever it's not our turn, so a new hand starts on the
   // Fold/Call/Raise buttons instead of re-opening the raise slider from the previous turn.
   useEffect(() => {
     if (!legal) setRaising(false);
   }, [legal]);
+  // Opening the tray seeds the amount to the min raise and arms the confirm after
+  // a beat (so the same tap that popped it open can't also fire the raise).
+  useEffect(() => {
+    if (!raising) return;
+    setAmt(min);
+    setArmed(false);
+    const id = setTimeout(() => setArmed(true), 300);
+    return () => clearTimeout(id);
+  }, [raising, min]);
+  // Let the table know the bet tray is open so it fades the hero's own cards out
+  // of the way (they'd otherwise sit on top of the popover). Always clear on exit.
+  const setStore = useStore((s) => s.set);
+  useEffect(() => {
+    setStore({ betTray: raising });
+    return () => setStore({ betTray: false });
+  }, [raising, setStore]);
 
   if (view.phase === "complete") {
     const winners = Object.entries(view.payouts ?? {});
@@ -410,31 +436,57 @@ export function Dock({ view }: { view: TableView }) {
     );
   }
 
-  if (raising) return <RaisePanel view={view} onClose={() => setRaising(false)} />;
+  const confirmLabel = `${view.currentBet === 0 ? "Bet" : "Raise to"} ${amt.toLocaleString()}`;
+  const confirmRaise = () => {
+    if (!armed) return;
+    act({ kind: "raise", to: amt });
+    setRaising(false);
+  };
 
   return (
     <DockWrap>
+      {/* The bet display pops up ABOVE the action row (anchored popover) rather than
+          swapping the whole dock to a separate screen — the Fold/Call row never moves. */}
+      <AnimatePresence>
+        {raising && legal.canRaise && (
+          <RaiseTray view={view} amt={amt} setAmt={setAmt} min={min} max={max} onClose={() => setRaising(false)} />
+        )}
+      </AnimatePresence>
       <div style={{ display: "flex", gap: 10 }}>
         <SecondaryBtn label="Fold" onClick={() => act({ kind: "fold" })} />
         <SecondaryBtn label={legal.canCheck ? "Check" : `Call ${legal.callAmount.toLocaleString()}`} onClick={() => act(legal.canCheck ? { kind: "check" } : { kind: "call" })} />
-        {legal.canRaise && <PrimaryBtn label={view.currentBet === 0 ? "Bet" : "Raise"} grow onClick={() => setRaising(true)} />}
+        {legal.canRaise &&
+          (raising ? (
+            <PrimaryBtn label={confirmLabel} grow disabled={!armed} onClick={confirmRaise} />
+          ) : (
+            <PrimaryBtn label={view.currentBet === 0 ? "Bet" : "Raise"} grow onClick={() => setRaising(true)} />
+          ))}
       </div>
     </DockWrap>
   );
 }
 
-function RaisePanel({ view, onClose }: { view: TableView; onClose: () => void }) {
-  const legal = view.legal!;
-  const min = legal.minRaiseTo;
-  const max = legal.maxRaiseTo;
-  const [amt, setAmt] = useState(min);
-  // Guard against a double-click on "Raise" bleeding through to this confirm
-  // button (which mounts at the same screen spot): ignore it for ~300ms (B1).
-  const [armed, setArmed] = useState(false);
-  useEffect(() => {
-    const id = setTimeout(() => setArmed(true), 300);
-    return () => clearTimeout(id);
-  }, []);
+/**
+ * The bet-sizing display — an anchored popover that pops up ABOVE the action row
+ * (see `Dock`). It's a controlled component: the amount + confirm live in `Dock`
+ * (the row's Raise button relabels to "Raise to X"), so this only renders the
+ * readout, slider, and preset chips. No screen switch — the Fold/Call row stays put.
+ */
+function RaiseTray({
+  view,
+  amt,
+  setAmt,
+  min,
+  max,
+  onClose,
+}: {
+  view: TableView;
+  amt: number;
+  setAmt: (n: number) => void;
+  min: number;
+  max: number;
+  onClose: () => void;
+}) {
   const trackRef = useRef<HTMLDivElement | null>(null);
   const clamp = (v: number) => Math.max(min, Math.min(max, v));
   const fillPct = max > min ? ((amt - min) / (max - min)) * 100 : 0;
@@ -452,14 +504,35 @@ function RaisePanel({ view, onClose }: { view: TableView; onClose: () => void })
   const dragging = useRef(false);
 
   return (
-    <DockWrap>
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 12 }}>
-        <motion.button whileTap={tap} onClick={onClose} style={{ background: "none", border: "none", color: "var(--f-muted)", fontSize: 13, cursor: "pointer" }}>
-          ← back
+    <motion.div
+      variants={betTrayV}
+      initial="initial"
+      animate="animate"
+      exit="exit"
+      style={{
+        position: "absolute",
+        left: 16,
+        right: 16,
+        bottom: "calc(100% - 8px)",
+        // Pivot the bottom edge so the panel unfurls upward out of the Raise button.
+        transformOrigin: "bottom center",
+        // Opaque elevated panel (not the translucent --f-surface) so the bright
+        // cards + nameplate underneath don't bleed through the bet display.
+        background: "var(--f-elevated)",
+        border: "1px solid var(--f-surface-border)",
+        borderRadius: 18,
+        padding: "12px 16px 18px",
+        boxShadow: "0 -12px 40px rgba(0,0,0,.6)",
+        zIndex: 5,
+      }}
+    >
+      <motion.div variants={betTrayRowV} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 6 }}>
+        <div style={{ fontSize: 26, fontWeight: 800, color: "var(--f-accent)", fontFamily: "var(--f-num-font)" }}>{amt.toLocaleString()}</div>
+        <motion.button whileTap={tap} onClick={onClose} aria-label="Cancel raise" style={{ background: "none", border: "none", color: "var(--f-muted)", fontSize: 22, lineHeight: 1, cursor: "pointer", padding: "2px 6px" }}>
+          ×
         </motion.button>
-        <div style={{ fontSize: 22, fontWeight: 800, color: "var(--f-accent)", fontFamily: "var(--f-num-font)" }}>{amt.toLocaleString()}</div>
-      </div>
-      <div style={{ position: "relative", height: 60 }}>
+      </motion.div>
+      <motion.div variants={betTrayRowV} style={{ position: "relative", height: 60 }}>
         <div style={{ position: "absolute", top: 0, left: 3, fontSize: 11, color: "var(--f-faint)", fontWeight: 600 }}>Min</div>
         <div style={{ position: "absolute", top: 0, right: 3, fontSize: 11, color: "var(--f-faint)", fontWeight: 600 }}>All-in</div>
         <div style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: 34, borderRadius: 13, background: "var(--f-slider-track)", border: "1px solid var(--f-surface-border)" }} />
@@ -478,25 +551,14 @@ function RaisePanel({ view, onClose }: { view: TableView; onClose: () => void })
           </div>
           <div style={{ position: "absolute", bottom: 4, left: `${fillPct}%`, transform: "translateX(-50%)", width: 28, height: 26, borderRadius: 9, background: "var(--f-thumb)", boxShadow: "0 2px 8px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.4)", pointerEvents: "none" }} />
         </div>
-      </div>
-      <div style={{ display: "flex", gap: 7, marginTop: 12 }}>
+      </motion.div>
+      <motion.div variants={betTrayRowV} style={{ display: "flex", gap: 7, marginTop: 12 }}>
         <Chip label="Min" onClick={() => setAmt(min)} />
         <Chip label="½ Pot" onClick={() => setAmt(clamp(view.currentBet + Math.round(view.pot / 2)))} />
         <Chip label="Pot" onClick={() => setAmt(clamp(view.currentBet + view.pot))} />
         <Chip label="All-in" onClick={() => setAmt(max)} />
-      </div>
-      <div style={{ marginTop: 12 }}>
-        <PrimaryBtn
-          disabled={!armed}
-          label={`${view.currentBet === 0 ? "Bet" : "Raise to"} ${amt.toLocaleString()}`}
-          onClick={() => {
-            if (!armed) return;
-            act({ kind: "raise", to: amt });
-            onClose();
-          }}
-        />
-      </div>
-    </DockWrap>
+      </motion.div>
+    </motion.div>
   );
 }
 

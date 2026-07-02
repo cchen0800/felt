@@ -16,6 +16,9 @@ interface State {
   error: string | null;
   /** null = still checking the password gate; true/false = gated result. */
   gated: boolean | null;
+  /** True while the hero's bet-sizing tray is open — the table fades the hero's
+   *  own cards/nameplate so they don't collide with the popover. */
+  betTray: boolean;
   set: (p: Partial<State>) => void;
 }
 
@@ -39,5 +42,6 @@ export const useStore = create<State>((set) => ({
   tableId: "",
   error: null,
   gated: null,
+  betTray: false,
   set,
 }));

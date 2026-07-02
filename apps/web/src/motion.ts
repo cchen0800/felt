@@ -52,6 +52,29 @@ export const dockV: Variants = {
   exit: { opacity: 0, y: 16, transition: quick },
 };
 
+/**
+ * Bet-sizing tray: unfurls upward from the Raise button (pivot the bottom edge
+ * via `transformOrigin: bottom`), its rows cascading in just behind it. Low-key —
+ * a small scale + slide on a low-bounce spring, never a bounce.
+ */
+export const betTrayV: Variants = {
+  initial: { opacity: 0, y: 12, scale: 0.97 },
+  animate: {
+    opacity: 1,
+    y: 0,
+    scale: 1,
+    transition: { type: "spring", stiffness: 440, damping: 34, mass: 0.7, staggerChildren: 0.05, delayChildren: 0.04 },
+  },
+  exit: { opacity: 0, y: 8, scale: 0.985, transition: quick },
+};
+
+/** A row inside the bet tray (readout / slider / presets), revealed in sequence. */
+export const betTrayRowV: Variants = {
+  initial: { opacity: 0, y: 7 },
+  animate: { opacity: 1, y: 0, transition: soft },
+  exit: { opacity: 0, transition: quick },
+};
+
 /** Toast dropping in from the top. */
 export const toastV: Variants = {
   initial: { opacity: 0, y: -16, scale: 0.96 },
