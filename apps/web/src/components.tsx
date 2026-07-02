@@ -213,9 +213,12 @@ export function Board({ view, desktop = false }: { view: TableView; desktop?: bo
 /** Spread k opponents across the top arc of the ellipse (hero owns the bottom). */
 function arcPos(i: number, k: number, desktop: boolean): React.CSSProperties {
   const cx = 50;
-  const cy = desktop ? 50 : 43;
-  const rx = desktop ? 42 : 52;
-  const ry = desktop ? 44 : 46;
+  const cy = desktop ? 50 : 45;
+  // Mobile: keep the arc narrow enough that the far-left/right seats (and their
+  // cards + stack pills) stay fully on a ~380–500px viewport — rx:52 pushed them
+  // off both edges; ry:46 pushed the top seat under the top bar.
+  const rx = desktop ? 42 : 40;
+  const ry = desktop ? 44 : 39;
   const a = ((130 + ((i + 1) / (k + 1)) * 280) * Math.PI) / 180;
   return { left: `${cx + rx * Math.cos(a)}%`, top: `${cy + ry * Math.sin(a)}%`, transform: "translate(-50%,-50%)" };
 }
@@ -338,13 +341,32 @@ function SeatControls({ view }: { view: TableView }) {
 export function Dock({ view }: { view: TableView }) {
   const [raising, setRaising] = useState(false);
   const legal = view.legal;
+  // Reset the bet-sizing panel whenever it's not our turn, so a new hand starts on the
+  // Fold/Call/Raise buttons instead of re-opening the raise slider from the previous turn.
+  useEffect(() => {
+    if (!legal) setRaising(false);
+  }, [legal]);
 
   if (view.phase === "complete") {
     const winners = Object.entries(view.payouts ?? {});
+    // Name the winner(s) instead of "Seat N" (cryptic + off-by-one vs the seat labels),
+    // personalize for the hero, and show every winner so split pots read correctly.
+    const nameForSeat = (seatNo: number) => {
+      const s = view.seats.find((x) => x.seatNo === seatNo);
+      return s?.isYou ? "You" : s?.name ?? `Seat ${seatNo + 1}`;
+    };
+    const winLabel = winners.length
+      ? winners
+          .map(([seat, amt]) => {
+            const who = nameForSeat(Number(seat));
+            return `${who} ${who === "You" ? "win" : "wins"} ${amt.toLocaleString()}`;
+          })
+          .join("   ·   ")
+      : "Hand complete";
     return (
       <DockWrap>
         <motion.div initial={{ opacity: 0, scale: 0.9, y: 6 }} animate={{ opacity: 1, scale: 1, y: 0 }} transition={snappy} style={{ textAlign: "center", fontSize: 14, color: "var(--f-muted)", marginBottom: 12 }}>
-          {winners.length ? `Seat ${Number(winners[0]![0]) + 1} wins ${winners[0]![1].toLocaleString()}` : "Hand complete"}
+          {winLabel}
         </motion.div>
         {view.isHost && <PrimaryBtn label="Deal next hand" onClick={() => startHand()} />}
         <SeatControls view={view} />
@@ -403,7 +425,10 @@ function RaisePanel({ view, onClose }: { view: TableView; onClose: () => void })
     if (!el) return;
     const rect = el.getBoundingClientRect();
     const pct = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
-    setAmt(clamp(Math.round((min + pct * (max - min)) / 20) * 20));
+    // Snap to big-blind increments (was a hard-coded 20 — brutally coarse at low stakes,
+    // e.g. a 1/2 table couldn't size a 5/6/8 raise). Scales with the table's blinds.
+    const step = Math.max(1, view.bigBlind);
+    setAmt(clamp(Math.round((min + pct * (max - min)) / step) * step));
   };
   const dragging = useRef(false);
 

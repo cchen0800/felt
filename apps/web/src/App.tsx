@@ -85,19 +85,22 @@ function AppShell({
         onBackToLobby={inLobby || screen === "settings" ? undefined : () => enterLobby()}
       />
       <ErrorToast />
-      {/* Inner AnimatePresence swaps lobby ↔ seat picker ↔ table ↔ settings. */}
-      <AnimatePresence mode="wait">
+      {/* Screen swaps lobby ↔ seat picker ↔ table ↔ settings. The keyed child still
+          fades/slides IN, but we drop the exit animation + AnimatePresence: mode="wait"
+          waited on an exit promise that orphans under React 19 StrictMode, freezing the
+          screen blank (e.g. table → settings showed a black screen). Keying the div
+          remounts it on screen change, so the enter animation still plays. */}
+      <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0, position: "relative" }}>
         <motion.div
           key={screenKey}
           variants={screenV}
           initial="initial"
           animate="animate"
-          exit="exit"
           style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0, position: "relative" }}
         >
           {content}
         </motion.div>
-      </AnimatePresence>
+      </div>
     </motion.div>
   );
 }
@@ -223,9 +226,13 @@ function NameGate() {
 
 function Gate({ children }: { children: React.ReactNode }) {
   return (
-    <motion.div className="felt-frame" style={{ overflow: "hidden" }} variants={screenV} initial="initial" animate="animate" exit="exit">
+    // Front door: render at the final (visible) state, not an entrance animation.
+    // An opacity:0→1 entrance here orphans under React 19 StrictMode (the checkGate
+    // state-flip remounts mid-animation and nothing re-renders to finish it), which
+    // froze the gate invisible. The transitions that matter live in AppShell.
+    <motion.div className="felt-frame" style={{ overflow: "hidden" }} variants={screenV} initial={false} animate="animate" exit="exit">
       <div className="felt-blob" />
-      <motion.div variants={staggerV} initial="initial" animate="animate" style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 18, padding: 24, position: "relative", zIndex: 2 }}>
+      <motion.div variants={staggerV} initial={false} animate="animate" style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 18, padding: 24, position: "relative", zIndex: 2 }}>
         {children}
       </motion.div>
     </motion.div>
@@ -265,7 +272,7 @@ function Center({ children }: { children: React.ReactNode }) {
 
 function Splash({ children }: { children: React.ReactNode }) {
   return (
-    <motion.div variants={screenV} initial="initial" animate="animate" exit="exit" style={{ minHeight: "100dvh", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--f-faint)", fontSize: 14 }}>
+    <motion.div variants={screenV} initial={false} animate="animate" exit="exit" style={{ minHeight: "100dvh", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--f-faint)", fontSize: 14 }}>
       {children}
     </motion.div>
   );
