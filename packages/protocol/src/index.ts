@@ -50,18 +50,14 @@ export type CreateTable = z.infer<typeof CreateTable>;
 
 export const ClientMsg = z.discriminatedUnion("t", [
   z.object({ t: z.literal("ping"), text: z.string().max(500) }),
-  /** Subscribe to the lobby: receive the live table list + updates. `userId`
-   *  identifies the viewer so the list can mark the tables they host (an
-   *  authenticated session cookie, when present, overrides it server-side). */
-  z.object({ t: z.literal("lobby"), userId: z.string().min(1).max(64).optional() }),
+  /** Subscribe to the lobby: receive the live table list + updates. Identity comes
+   *  from the authenticated session cookie — the client asserts no userId. */
+  z.object({ t: z.literal("lobby") }),
   /** Create a new table (server replies with `created`, then the client joins it). */
   CreateTable.extend({ t: z.literal("create") }),
-  z.object({
-    t: z.literal("join"),
-    tableId: z.string().min(1).max(64),
-    userId: z.string().min(1).max(64),
-    name: z.string().min(1).max(24),
-  }),
+  /** Join a table. Identity (userId + display name + avatar) is derived server-side
+   *  from the session cookie — never sent by the client (no impersonation). */
+  z.object({ t: z.literal("join"), tableId: z.string().min(1).max(64) }),
   z.object({ t: z.literal("sit"), seatNo: z.number().int().min(0).max(8), buyIn: z.number().int().positive() }),
   /** Post a message to the table's chat (any joined player, seated or watching). */
   z.object({ t: z.literal("chat"), text: z.string().trim().min(1).max(280) }),
@@ -97,6 +93,9 @@ export type ClientMsg = z.infer<typeof ClientMsg>;
 export const SeatView = z.object({
   seatNo: z.number(),
   name: z.string(),
+  /** The player's profile-picture URL (opaque /avatars/<key>), or null for bots /
+   *  avatar-less players. Carries no userId — same privacy rule as `name`. */
+  avatarUrl: z.string().nullable(),
   stack: z.number(),
   committedThisRound: z.number(),
   status: z.enum(["active", "folded", "allin", "idle"]),
@@ -134,6 +133,7 @@ export type LegalView = z.infer<typeof LegalView>;
  *  let anyone impersonate them for host-only actions. `isYou` is server-computed. */
 export const SettlePlayer = z.object({
   name: z.string(),
+  avatarUrl: z.string().nullable(),
   boughtIn: z.number(), // total buy-ins + top-ups
   chips: z.number(), // chips currently on the table (seated) or taken off (left)
   net: z.number(), // signed result: + up, − down
@@ -159,6 +159,7 @@ export type SettleView = z.infer<typeof SettleView>;
 export const ChatMessage = z.object({
   id: z.number(),
   name: z.string(),
+  avatarUrl: z.string().nullable(),
   text: z.string(),
   ts: z.number(),
   isYou: z.boolean(),
@@ -223,9 +224,9 @@ export const LobbyTableView = z.object({
   handNo: z.number(),
   /** True when the viewer owns this table — they can delete it from the lobby. */
   isHost: z.boolean(),
-  /** Display names of the seated players (seat order) — powers the lobby's avatar
-   *  stack. Names only; no userId, so nothing here can be used to impersonate. */
-  seatNames: z.array(z.string()),
+  /** Seated players (seat order) — name + avatar for the lobby's avatar stack.
+   *  No userId, so nothing here can be used to impersonate. */
+  players: z.array(z.object({ name: z.string(), avatarUrl: z.string().nullable() })),
 });
 export type LobbyTableView = z.infer<typeof LobbyTableView>;
 

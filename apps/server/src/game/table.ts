@@ -32,6 +32,7 @@ const CHAT_MAX = 60;
 interface Seat {
   userId: string;
   name: string;
+  avatarUrl: string | null;
   seatNo: number;
   stack: bigint;
 }
@@ -82,6 +83,10 @@ export class Table {
   paused = false;
   /** Epoch ms the session (table) began — for the end-of-session summary duration. */
   private startedTs: number;
+  /** Epoch ms of the last durable state change (hand, seat change, host action).
+   *  Drives idle-table auto-close; seeded from the persisted row on restore so a
+   *  table's idle time survives a server restart. */
+  private lastActivityTs: number;
   /** Largest pot (chips = cents) reached in any hand this session. */
   private biggestPot = 0n;
   /** Pending auto-deal timer, if one is scheduled between hands. */
@@ -90,6 +95,7 @@ export class Table {
   private seats = new Map<number, Seat>();
   private byUser = new Map<string, number>();
   private names = new Map<string, string>(); // userId -> display name; kept for departed players so settle-up can still label them
+  private avatarUrls = new Map<string, string | null>(); // userId -> avatar URL; kept alongside names for departed players
   private lastPayouts: Record<number, bigint> | null = null;
   private reveal = new Set<number>();
   // Who occupied each seat in the current/just-finished hand. Between hands a
@@ -113,7 +119,7 @@ export class Table {
   private onChange: () => void = () => {};
 
   // --- table chat (ephemeral ring buffer; never persisted) ---
-  private chat: { id: number; userId: string; name: string; text: string; ts: number }[] = [];
+  private chat: { id: number; userId: string; name: string; avatarUrl: string | null; text: string; ts: number }[] = [];
   private chatSeq = 0;
 
   // --- durability hooks (wired by the registry to a GameStore) ---
@@ -125,6 +131,7 @@ export class Table {
     this.config = config;
     this.clock = clock;
     this.startedTs = clock.now();
+    this.lastActivityTs = clock.now();
   }
 
   /** The connection layer registers this so timer-driven changes get broadcast. */
@@ -141,6 +148,20 @@ export class Table {
   }
   /** Force a durable checkpoint now (e.g. right after a table is created). */
   persistNow(): void {
+    this.touch();
+  }
+  /** Epoch ms of the last durable state change — read by the idle-table sweep. */
+  lastActivity(): number {
+    return this.lastActivityTs;
+  }
+  /**
+   * Record activity and persist. Every durable state change (hand completion,
+   * seat change, buy-in, host action) funnels through here, so `lastActivityTs`
+   * is exactly "when the table last did something" — the signal idle auto-close
+   * uses. A table only ages toward deletion when nothing routes through here.
+   */
+  private touch(): void {
+    this.lastActivityTs = this.clock.now();
     this.onPersist();
   }
   /**
@@ -170,6 +191,12 @@ export class Table {
   seatedCount(): number {
     return this.seats.size;
   }
+  /** True if any seat is held by a human. A bot-only table earns no activity from
+   *  its own auto-dealt hands, so it keeps aging toward idle auto-close. */
+  private hasHumanSeated(): boolean {
+    for (const s of this.seats.values()) if (!parseBot(s.userId)) return true;
+    return false;
+  }
 
   /**
    * True only while a hand is actually being played. A COMPLETED hand is not
@@ -196,7 +223,7 @@ export class Table {
     if (this.lastPayouts) delete this.lastPayouts[seatNo];
   }
 
-  sit(userId: string, name: string, seatNo: number, buyIn: number): void {
+  sit(userId: string, name: string, seatNo: number, buyIn: number, avatarUrl: string | null = null): void {
     if (this.handInProgress()) throw new Error("wait for the hand to finish before sitting");
     if (seatNo < 0 || seatNo >= this.config.maxSeats) throw new Error("invalid seat");
     if (this.seats.has(seatNo)) throw new Error("seat taken");
@@ -204,14 +231,15 @@ export class Table {
     if (buyIn <= 0) throw new Error("invalid buy-in");
     if (buyIn < minBuyIn(this.config)) throw new Error(`buy-in below the ${minBuyIn(this.config)} minimum`);
     if (buyIn > maxBuyIn(this.config)) throw new Error(`buy-in above the ${maxBuyIn(this.config)} maximum`);
-    this.seats.set(seatNo, { userId, name, seatNo, stack: BigInt(buyIn) });
+    this.seats.set(seatNo, { userId, name, avatarUrl, seatNo, stack: BigInt(buyIn) });
     this.byUser.set(userId, seatNo);
     this.names.set(userId, name);
+    this.avatarUrls.set(userId, avatarUrl);
     this.ledger.buyIn(userId, BigInt(buyIn));
     if (!this.bankMs.has(userId)) this.bankMs.set(userId, this.config.timeBankMs);
     if (!this.hostUserId) this.hostUserId = userId; // first to sit hosts (Phase 1)
     this.clearSeatHandState(seatNo); // a fresh occupant inherits none of the seat's last hand
-    this.onPersist();
+    this.touch();
   }
 
   /**
@@ -226,7 +254,7 @@ export class Table {
     if (amount <= 0) throw new Error("invalid amount");
     this.seats.get(seatNo)!.stack += BigInt(amount);
     this.ledger.topUp(userId, BigInt(amount));
-    this.onPersist();
+    this.touch();
   }
 
   leave(userId: string): void {
@@ -242,7 +270,7 @@ export class Table {
       const next = [...this.seats.values()].find((s) => !parseBot(s.userId)); // hand off to a human, never a bot
       this.hostUserId = next ? next.userId : null;
     }
-    this.onPersist();
+    this.touch();
   }
 
   // ---- bots -----------------------------------------------------------------
@@ -258,9 +286,10 @@ export class Table {
     const taken = new Set([...this.seats.values()].map((s) => s.name));
     const name = botName(taken, cryptoRandomInt);
     const userId = botUserId(style, cryptoRandomInt);
-    this.seats.set(seatNo, { userId, name, seatNo, stack: BigInt(stake) });
+    this.seats.set(seatNo, { userId, name, avatarUrl: null, seatNo, stack: BigInt(stake) });
     this.byUser.set(userId, seatNo);
     this.names.set(userId, name);
+    this.avatarUrls.set(userId, null);
     this.ledger.buyIn(userId, BigInt(stake));
     this.bankMs.set(userId, this.config.timeBankMs);
     this.clearSeatHandState(seatNo); // a fresh bot inherits none of the seat's last hand
@@ -271,7 +300,7 @@ export class Table {
     if (!this.isHost(byUserId)) throw new Error("only the host can add bots");
     if (this.handInProgress()) throw new Error("wait for the hand to finish before adding a bot");
     this.seatBot(seatNo, style, buyIn);
-    this.onPersist();
+    this.touch();
   }
 
   /** Host removes a bot from its seat, between hands (its chips cash out cleanly). */
@@ -285,7 +314,7 @@ export class Table {
     this.seats.delete(seatNo);
     this.byUser.delete(userId);
     this.clearSeatHandState(seatNo);
-    this.onPersist();
+    this.touch();
   }
 
   /** Fill the lowest free seats with bots at full stacks (create-time lobby setup). */
@@ -315,7 +344,7 @@ export class Table {
   callLastHand(byUserId: string, on: boolean): void {
     if (!this.isHost(byUserId)) throw new Error("only the host can call the last hand");
     this.lastHandNo = on ? (this.handInProgress() ? this.handNo : this.handNo + 1) : null;
-    this.onPersist();
+    this.touch();
   }
 
   /** True once the announced final hand has been played out (no more hands). */
@@ -336,7 +365,7 @@ export class Table {
     this.autoDeal = on;
     if (on) this.scheduleAutoDealIfEnabled();
     else this.cancelAutoDeal();
-    this.onPersist();
+    this.touch();
   }
 
   /**
@@ -356,7 +385,7 @@ export class Table {
       this.arm(); // resume: re-arm the current actor (or the next bot)
       this.scheduleAutoDealIfEnabled();
     }
-    this.onPersist();
+    this.touch();
   }
 
   private cancelAutoDeal(): void {
@@ -552,6 +581,10 @@ export class Table {
       payouts: Object.fromEntries(Object.entries(h.payouts).map(([s, a]) => [s, a.toString()])),
       finalStacks: h.players.map((p) => ({ seat: p.seat, stack: p.stack.toString() })),
     });
+    // Always persist the checkpoint (durability), but a completed hand only counts
+    // as *activity* when a human is at the table — a bot-only auto-deal table must
+    // keep aging toward idle auto-close instead of refreshing its own clock forever.
+    if (this.hasHumanSeated()) this.lastActivityTs = this.clock.now();
     this.onPersist();
     // If the host left auto-deal on, queue the next hand (unless paused/ended/short-handed).
     this.scheduleAutoDealIfEnabled();
@@ -578,11 +611,13 @@ export class Table {
     for (const seat of this.seats.values()) remaining[seat.userId] = seat.stack;
     const st = this.ledger.settlement(remaining);
     const nameOf = (u: string): string => this.names.get(u) ?? u;
+    const avatarOf = (u: string): string | null => this.avatarUrls.get(u) ?? null;
     const players = Object.keys(st.net)
       .map((u) => {
         const seated = remaining[u] !== undefined;
         return {
           name: nameOf(u),
+          avatarUrl: avatarOf(u),
           boughtIn: n(this.ledger.boughtIn(u)),
           chips: n(seated ? remaining[u]! : this.ledger.cashedOut(u)),
           net: n(st.net[u]!),
@@ -600,16 +635,16 @@ export class Table {
   // and it rides the normal view broadcast, so a post is just another table change.
 
   /** Append a chat line from any joined player (seated or watching). */
-  postChat(userId: string, name: string, text: string): void {
+  postChat(userId: string, name: string, text: string, avatarUrl: string | null = null): void {
     const clean = text.trim().slice(0, 280);
     if (!clean) return;
-    this.chat.push({ id: this.chatSeq++, userId, name, text: clean, ts: this.clock.now() });
+    this.chat.push({ id: this.chatSeq++, userId, name, avatarUrl, text: clean, ts: this.clock.now() });
     if (this.chat.length > CHAT_MAX) this.chat.splice(0, this.chat.length - CHAT_MAX);
   }
 
-  /** Chat for a viewer — display name + text only, `isYou` computed for them. */
+  /** Chat for a viewer — display name + avatar + text, `isYou` computed for them. */
   private chatViewFor(userId: string) {
-    return this.chat.map((m) => ({ id: m.id, name: m.name, text: m.text, ts: m.ts, isYou: m.userId === userId }));
+    return this.chat.map((m) => ({ id: m.id, name: m.name, avatarUrl: m.avatarUrl, text: m.text, ts: m.ts, isYou: m.userId === userId }));
   }
 
   /**
@@ -630,9 +665,10 @@ export class Table {
       biggestPot: this.biggestPot,
       autoDeal: this.autoDeal,
       paused: this.paused,
+      updatedAt: this.lastActivityTs,
       seats: [...this.seats.values()]
         .sort((a, b) => a.seatNo - b.seatNo)
-        .map((s) => ({ seatNo: s.seatNo, userId: s.userId, name: s.name, stack: s.stack })),
+        .map((s) => ({ seatNo: s.seatNo, userId: s.userId, name: s.name, avatarUrl: s.avatarUrl, stack: s.stack })),
       ledger: this.ledger.all().map((e) => ({ ...e })),
     };
   }
@@ -652,10 +688,13 @@ export class Table {
     t.biggestPot = snap.biggestPot ?? 0n;
     t.autoDeal = snap.autoDeal ?? false;
     t.paused = snap.paused ?? false;
+    t.lastActivityTs = snap.updatedAt ?? t.lastActivityTs; // keep idle age across a restart (legacy → now)
     for (const s of snap.seats) {
-      t.seats.set(s.seatNo, { userId: s.userId, name: s.name, seatNo: s.seatNo, stack: s.stack });
+      const avatarUrl = s.avatarUrl ?? null;
+      t.seats.set(s.seatNo, { userId: s.userId, name: s.name, avatarUrl, seatNo: s.seatNo, stack: s.stack });
       t.byUser.set(s.userId, s.seatNo);
       t.names.set(s.userId, s.name);
+      t.avatarUrls.set(s.userId, avatarUrl);
       t.bankMs.set(s.userId, snap.config.timeBankMs);
     }
     t.ledger = SessionLedger.fromEntries(snap.ledger);
@@ -678,7 +717,9 @@ export class Table {
       phase: !h ? "waiting" : h.street === "complete" ? "complete" : "playing",
       handNo: this.handNo,
       isHost: viewerId != null && this.hostUserId === viewerId,
-      seatNames: [...this.seats.values()].sort((a, b) => a.seatNo - b.seatNo).map((s) => s.name),
+      players: [...this.seats.values()]
+        .sort((a, b) => a.seatNo - b.seatNo)
+        .map((s) => ({ name: s.name, avatarUrl: s.avatarUrl })),
     };
   }
 
@@ -729,6 +770,7 @@ export class Table {
         return {
           seatNo: seat.seatNo,
           name: seat.name,
+          avatarUrl: seat.avatarUrl,
           stack,
           committedThisRound: committed,
           status,
@@ -866,6 +908,19 @@ export class TableRegistry {
     t.dispose(); // kill pending timers first, or a late fire would re-persist the row
     this.tables.delete(id);
     this.enqueue(id, () => this.store.deleteTable(id)); // ordered after any pending saves
+  }
+
+  /**
+   * Close every table idle longer than `maxIdleMs` — no hand, seat change, buy-in,
+   * or host action in that window. Returns the removed ids so the caller can send
+   * seated sockets back to the lobby. Reuses `remove()`, so pending timers are
+   * disposed before the cascading DB delete (no orphaned timer re-persists the row).
+   */
+  sweepIdle(maxIdleMs: number): string[] {
+    const cutoff = this.clock.now() - maxIdleMs;
+    const stale = [...this.tables.values()].filter((t) => t.lastActivity() < cutoff).map((t) => t.id);
+    for (const id of stale) this.remove(id);
+    return stale;
   }
 
   /** Every live table, for the lobby (newest first). */

@@ -9,6 +9,7 @@ import {
   primaryKey,
   text,
   timestamp,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 
@@ -16,18 +17,52 @@ import {
 const bytea = customType<{ data: Buffer }>({ dataType: () => "bytea" });
 
 /**
- * Phase 0 identity tables (docs/PLAN.md §5.2). The money/hand/ledger tables
- * land in Phase 1 alongside the engine. Emails are unique; sessions and
- * auth tokens are stored hashed.
+ * Identity tables (docs/PLAN.md §5.2). Login is Google OAuth: `google_sub` is the
+ * canonical, stable per-account key; `email` is unique too (legacy magic-link).
+ * `username` is the unique public handle shown at the table — enforced
+ * case-insensitively by the `lower(username)` unique index below. `avatar_key` is
+ * an opaque per-user id used in the avatar URL so the real `userId` never leaves
+ * the server (the wire deliberately carries no user ids — see @kig/protocol).
+ * Sessions and auth tokens are stored hashed.
  */
-export const users = pgTable("users", {
-  id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
-  email: text("email").notNull().unique(),
-  displayName: text("display_name").notNull(),
-  avatarUrl: text("avatar_url"),
-  venmoHandle: text("venmo_handle"),
-  isActive: boolean("is_active").notNull().default(true),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+export const users = pgTable(
+  "users",
+  {
+    id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+    email: text("email").notNull().unique(),
+    displayName: text("display_name").notNull(),
+    /** Public handle shown at the table. Null until the user claims one. Unique
+     *  case-insensitively (users_username_norm_uidx). */
+    username: text("username"),
+    /** Google's stable subject id — the canonical login key. */
+    googleSub: text("google_sub").unique(),
+    /** Opaque id for the avatar URL, so `id` (the real userId) stays off the wire. */
+    avatarKey: uuid("avatar_key").notNull().default(sql`gen_random_uuid()`),
+    avatarUrl: text("avatar_url"),
+    venmoHandle: text("venmo_handle"),
+    isActive: boolean("is_active").notNull().default(true),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => ({
+    // Case-insensitive uniqueness for the public handle (drizzle-kit emits this as
+    // an expression index; it's also hand-verified in the generated migration).
+    usernameNormUidx: uniqueIndex("users_username_norm_uidx").on(sql`lower(${t.username})`),
+  }),
+);
+
+/**
+ * Profile-picture blobs. Kept tiny (resized ≤256px webp, EXIF stripped) and served
+ * from GET /avatars/:avatarKey. Looked up via users.avatar_key so the URL leaks no
+ * userId. `hash` is the content hash — it cache-busts the avatar URL (`?v=hash`).
+ */
+export const avatars = pgTable("avatars", {
+  userId: uuid("user_id")
+    .primaryKey()
+    .references(() => users.id, { onDelete: "cascade" }),
+  bytes: bytea("bytes").notNull(),
+  contentType: text("content_type").notNull(),
+  hash: text("hash").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
 export const sessions = pgTable("sessions", {
@@ -84,6 +119,9 @@ export const tableSeats = pgTable(
     seatNo: integer("seat_no").notNull(),
     userId: text("user_id").notNull(),
     name: text("name").notNull(),
+    /** Snapshot of the occupant's avatar URL so the roster (incl. departed players)
+     *  renders without a users join. Null for bots / avatar-less players. */
+    avatarUrl: text("avatar_url"),
     stack: bigint("stack", { mode: "bigint" }).notNull(),
   },
   (t) => ({ pk: primaryKey({ columns: [t.tableId, t.seatNo] }) }),

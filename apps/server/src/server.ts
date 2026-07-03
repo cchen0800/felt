@@ -2,13 +2,16 @@ import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import cookie from "@fastify/cookie";
 import cors from "@fastify/cors";
+import helmet from "@fastify/helmet";
+import multipart from "@fastify/multipart";
+import rateLimit from "@fastify/rate-limit";
 import fastifyStatic from "@fastify/static";
 import websocket from "@fastify/websocket";
 import Fastify from "fastify";
-import { buildAuthService, registerAuthRoutes } from "./auth";
-import { registerGateRoutes } from "./auth/gate";
+import { buildAuthService, registerGoogleAuthRoutes, registerProfileRoutes } from "./auth";
+import { MAX_AVATAR_INPUT_BYTES } from "./auth/avatar";
 import { dbHealthy } from "./db";
-import { env } from "./env";
+import { assertProdEnv, env } from "./env";
 import { buildGameStore } from "./game/pgGameStore";
 import { TableRegistry } from "./game/table";
 import { isAssetPath } from "./static-fallback";
@@ -24,8 +27,35 @@ const auth = buildAuthService();
 const webDist = fileURLToPath(new URL("../../web/dist", import.meta.url));
 
 async function start() {
+  assertProdEnv(); // fail fast on missing/weak secrets in production
+
+  // Security headers + CSP. Same-origin only, plus data: images (avatars/icons)
+  // and ws/wss for the socket. `style-src 'unsafe-inline'` is required by React's
+  // inline styles. Kept minimal so the PWA (service worker + inline styles) works.
+  await app.register(helmet, {
+    contentSecurityPolicy: {
+      directives: {
+        defaultSrc: ["'self'"],
+        scriptSrc: ["'self'"],
+        // 'unsafe-inline' for React inline styles; fonts.googleapis for the app's
+        // web-font stylesheet (@import), fonts.gstatic for the font files.
+        styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
+        fontSrc: ["'self'", "https://fonts.gstatic.com", "data:"],
+        imgSrc: ["'self'", "data:", "blob:"],
+        connectSrc: ["'self'", "ws:", "wss:"],
+        objectSrc: ["'none'"],
+        frameAncestors: ["'none'"],
+        baseUri: ["'self'"],
+      },
+    },
+    // The OAuth flow navigates cross-site to Google and back; don't isolate.
+    crossOriginOpenerPolicy: false,
+    crossOriginEmbedderPolicy: false,
+  });
   await app.register(cors, { origin: env.PUBLIC_ORIGIN, credentials: true });
   await app.register(cookie);
+  await app.register(rateLimit, { global: false, max: 60, timeWindow: "1 minute" });
+  await app.register(multipart, { limits: { fileSize: MAX_AVATAR_INPUT_BYTES, files: 1, fields: 4 } });
   await app.register(websocket);
 
   // Boot recovery: rebuild tables from Postgres (roster/stacks/ledger/hand no.);
@@ -43,8 +73,10 @@ async function start() {
     db: await dbHealthy(),
   }));
 
-  registerGateRoutes(app);
-  registerAuthRoutes(app, auth);
+  // Auth surface (OAuth code exchange, /auth/me, username claims, avatar up/download).
+  // Individual sensitive routes opt into rate limiting via their own route config.
+  registerGoogleAuthRoutes(app, auth);
+  registerProfileRoutes(app, auth);
 
   await app.register(async (f) => {
     registerGame(f, tables, auth);

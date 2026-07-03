@@ -14,6 +14,8 @@ export interface SeatSnapshot {
   seatNo: number;
   userId: string;
   name: string;
+  /** Occupant's avatar URL snapshot (null for bots / avatar-less / legacy rows). */
+  avatarUrl?: string | null;
   stack: bigint;
 }
 
@@ -33,6 +35,9 @@ export interface TableSnapshot {
   autoDeal?: boolean;
   /** Whether the table was paused. Optional for legacy rows. */
   paused?: boolean;
+  /** Last durable state change (epoch ms) — drives idle-table auto-close. Optional
+   *  for legacy rows; on load the store fills it from the row's updated_at. */
+  updatedAt?: number;
   seats: SeatSnapshot[];
   ledger: LedgerEntry[];
 }

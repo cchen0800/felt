@@ -59,6 +59,7 @@ export class PgGameStore implements GameStore {
             seatNo: s.seatNo,
             userId: s.userId,
             name: s.name,
+            avatarUrl: s.avatarUrl ?? null,
             stack: s.stack,
           })),
         );
@@ -120,7 +121,8 @@ export class PgGameStore implements GameStore {
         biggestPot: t.biggestPot ?? undefined,
         autoDeal: t.autoDeal ?? false,
         paused: t.paused ?? false,
-        seats: seats.map((s) => ({ seatNo: s.seatNo, userId: s.userId, name: s.name, stack: s.stack })),
+        updatedAt: t.updatedAt ? t.updatedAt.getTime() : undefined, // epoch ms; seeds idle-close clock on boot
+        seats: seats.map((s) => ({ seatNo: s.seatNo, userId: s.userId, name: s.name, avatarUrl: s.avatarUrl ?? null, stack: s.stack })),
         ledger: ledger.map<LedgerEntry>((e) => ({
           seq: e.seq,
           userId: e.userId,

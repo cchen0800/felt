@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useSpring, useTransform } from "framer-motion";
 import { BOT_STYLE_META, type BotStyle, type LobbyTableView, type SeatView, type TableView } from "@kig/protocol";
 import { act, addBot, createTable, deleteTable, joinTable, lastHand, leave, removeBot, sendChat, setAutoDeal, setPaused, sit, startHand, topUp } from "./socket";
+import { claimUsername, logout, uploadAvatar } from "./api";
 import { useStore } from "./store";
 import { betTrayRowV, betTrayV, dockV, itemV, quick, snappy, soft, staggerV, tap } from "./motion";
 import { THEMES, type ThemeId } from "./themes";
@@ -130,11 +131,13 @@ export function PlayingCard({
   if (!card)
     return <div style={{ ...base, transform: tilt ? `rotate(${tilt}deg)` : undefined, background: "var(--f-slot)", border: "1px dashed var(--f-slot-border)" }} />;
 
-  // Dealt cards spring in from above, landing at their resting tilt.
+  // Dealt cards glide in from above, landing at their resting tilt. A softer,
+  // heavier spring (lower stiffness, more mass) over a longer drop makes each
+  // card legibly *travel* — a deal you can watch, not a flicker (~0.6s settle).
   const deal = {
-    initial: { opacity: 0, y: -16, scale: 0.86, rotateZ: tilt - 6 },
+    initial: { opacity: 0, y: -40, scale: 0.82, rotateZ: tilt - 8 },
     animate: { opacity: 1, y: 0, scale: 1, rotateZ: tilt },
-    transition: { type: "spring" as const, stiffness: 420, damping: 28, delay },
+    transition: { type: "spring" as const, stiffness: 210, damping: 30, mass: 0.9, delay },
   };
   if (card === "back")
     return <motion.div {...deal} style={{ ...base, background: "var(--f-back)", border: "1px solid var(--f-back-border)" }} />;
@@ -240,12 +243,12 @@ export function SeatPod({ s, deadlineTs, serverNow, won }: { s: SeatView; deadli
           s.holeCards ? (
             <>
               <PlayingCard card={s.holeCards[0]} size="sm" delay={0} />
-              <PlayingCard card={s.holeCards[1]} size="sm" delay={0.06} />
+              <PlayingCard card={s.holeCards[1]} size="sm" delay={0.14} />
             </>
           ) : (
             <>
               <PlayingCard card="back" size="sm" delay={0} />
-              <PlayingCard card="back" size="sm" delay={0.06} />
+              <PlayingCard card="back" size="sm" delay={0.14} />
             </>
           )
         ) : (
@@ -264,36 +267,57 @@ export function SeatPod({ s, deadlineTs, serverNow, won }: { s: SeatView; deadli
       )}
       <div style={{ display: "flex", alignItems: "center", gap: 4, maxWidth: 72 }}>
         {s.isHost && <HostBadge />}
-        {s.isBot && (
+        {s.isBot ? (
           <span style={{ fontSize: 7.5, fontWeight: 800, letterSpacing: 0.5, color: "var(--f-accent-ink)", background: "var(--f-accent)", borderRadius: 4, padding: "1px 3px", flex: "none" }}>BOT</span>
+        ) : (
+          <Avatar name={s.name} url={s.avatarUrl} size={16} />
         )}
         <span style={{ fontSize: 11, fontWeight: 600, color: winner || acting ? "var(--f-accent)" : "var(--f-robby-name)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
           {s.name}
         </span>
       </div>
-      <div
-        style={{
-          fontSize: 11,
-          fontFamily: "var(--f-num-font)",
-          color: acting ? "var(--f-accent)" : "var(--f-ink)",
-          border: acting ? "1px solid var(--f-accent)" : "1px solid var(--f-surface-border)",
-          borderRadius: 99,
-          padding: "1px 9px",
-          animation: acting ? "fPulse 1.6s ease-in-out infinite" : undefined,
-        }}
-      >
-        <AnimatedNumber value={s.stack} format={usd} />
+      {/* Stack — captioned so the seat's main number is unmistakably "chips they have",
+          not the pot / their bet / their winnings (all bare $-figures otherwise). */}
+      <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 1 }}>
+        <div
+          style={{
+            fontSize: 11,
+            fontFamily: "var(--f-num-font)",
+            color: acting ? "var(--f-accent)" : "var(--f-ink)",
+            border: acting ? "1px solid var(--f-accent)" : "1px solid var(--f-surface-border)",
+            borderRadius: 99,
+            padding: "1px 9px",
+            animation: acting ? "fPulse 1.6s ease-in-out infinite" : undefined,
+          }}
+        >
+          <AnimatedNumber value={s.stack} format={usd} />
+        </div>
+        <span style={{ fontSize: 6.5, fontWeight: 800, letterSpacing: 0.7, color: "var(--f-faint)", textTransform: "uppercase" }}>Stack</span>
       </div>
-      <AnimatePresence>
-        {s.committedThisRound > 0 && (
-          <motion.div key="commit" initial={{ opacity: 0, scale: 0.5, y: -6 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.5 }} transition={snappy} style={{ fontSize: 10, fontWeight: 700, color: "var(--f-chip-ink)", background: "var(--f-chip)", borderRadius: 99, padding: "1px 7px" }}>
-            <AnimatedNumber value={s.committedThisRound} format={usd} />
-          </motion.div>
-        )}
-      </AnimatePresence>
+      {/* What this seat is doing this street: folded / all-in status, or the chips
+          pushed in front (a filled chip pill w/ a chip dot so a bet never reads as
+          the stack). Suppressed on the winner, which shows its WON pill instead. */}
+      {!winner && (
+        <AnimatePresence mode="wait">
+          {s.status === "folded" ? (
+            <motion.div key="fold" initial={{ opacity: 0, scale: 0.5 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.5 }} transition={snappy} style={{ fontSize: 9, fontWeight: 800, letterSpacing: 0.5, textTransform: "uppercase", color: "var(--f-muted)", border: "1px solid var(--f-surface-border)", borderRadius: 99, padding: "1px 8px" }}>
+              Fold
+            </motion.div>
+          ) : s.status === "allin" ? (
+            <motion.div key="allin" initial={{ opacity: 0, scale: 0.5, y: -6 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.5 }} transition={snappy} style={{ fontSize: 9, fontWeight: 800, letterSpacing: 0.5, textTransform: "uppercase", color: "var(--f-accent-ink)", background: "var(--f-accent)", borderRadius: 99, padding: "1px 8px" }}>
+              All in{s.committedThisRound > 0 ? ` ${usd(s.committedThisRound)}` : ""}
+            </motion.div>
+          ) : s.committedThisRound > 0 ? (
+            <motion.div key="commit" initial={{ opacity: 0, scale: 0.5, y: -6 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: 0.5 }} transition={snappy} style={{ display: "flex", alignItems: "center", gap: 3, fontSize: 10, fontWeight: 700, color: "var(--f-chip-ink)", background: "var(--f-chip)", borderRadius: 99, padding: "1px 8px 1px 6px" }}>
+              <span style={{ width: 7, height: 7, borderRadius: 99, background: "var(--f-chip-ink)", opacity: 0.45, flex: "none" }} />
+              <AnimatedNumber value={s.committedThisRound} format={usd} />
+            </motion.div>
+          ) : null}
+        </AnimatePresence>
+      )}
       {winner && (
-        <motion.div initial={{ opacity: 0, scale: 0.5, y: -4 }} animate={{ opacity: 1, scale: 1, y: 0 }} transition={snappy} style={{ fontSize: 10, fontWeight: 800, color: "var(--f-accent-ink)", background: "var(--f-accent)", borderRadius: 99, padding: "1px 8px" }}>
-          +{usd(won!)}
+        <motion.div initial={{ opacity: 0, scale: 0.5, y: -4 }} animate={{ opacity: 1, scale: 1, y: 0 }} transition={snappy} style={{ fontSize: 10, fontWeight: 800, letterSpacing: 0.3, textTransform: "uppercase", color: "var(--f-accent-ink)", background: "var(--f-accent)", borderRadius: 99, padding: "1px 8px" }}>
+          Won {usd(won!)}
         </motion.div>
       )}
     </motion.div>
@@ -313,7 +337,7 @@ export function Board({ view, desktop = false }: { view: TableView; desktop?: bo
   const cards = (
     <div style={{ display: "flex", gap: desktop ? 9 : 7 }}>
       {slots.map((c, i) => (
-        <PlayingCard key={i} card={c} size={desktop ? "lg" : "md"} delay={i < 3 ? i * 0.08 : 0} />
+        <PlayingCard key={i} card={c} size={desktop ? "lg" : "md"} delay={i < 3 ? i * 0.18 : 0} />
       ))}
     </div>
   );
@@ -409,7 +433,7 @@ export function OvalTable({ view, desktop = false }: { view: TableView; desktop?
           <motion.div animate={{ opacity: betTray ? 0 : 1 }} transition={quick} style={{ position: "absolute", bottom: desktop ? "3%" : 4, left: "50%", transform: "translateX(-50%)", display: "flex", flexDirection: "column", alignItems: "center", gap: 10, pointerEvents: betTray ? "none" : "auto" }}>
             <div style={{ display: "flex", gap: 10 }}>
               <PlayingCard card={hero.holeCards?.[0] ?? (hero.hasCards ? "back" : null)} size="lg" tilt={-4} delay={0} />
-              <PlayingCard card={hero.holeCards?.[1] ?? (hero.hasCards ? "back" : null)} size="lg" tilt={4} delay={0.06} />
+              <PlayingCard card={hero.holeCards?.[1] ?? (hero.hasCards ? "back" : null)} size="lg" tilt={4} delay={0.14} />
             </div>
             {hero.handRank && (
               <div style={{ fontSize: 10, fontWeight: 800, letterSpacing: 0.5, textTransform: "uppercase", color: heroWon > 0 ? "var(--f-accent)" : "var(--f-muted)" }}>
@@ -434,9 +458,14 @@ export function OvalTable({ view, desktop = false }: { view: TableView; desktop?
                 <TurnTimer deadlineTs={view.deadlineTs} serverNow={view.serverNow} size={28} />
               )}
               {hero.isHost && <HostBadge />}
+              {!hero.isBot && <Avatar name={hero.name} url={hero.avatarUrl} size={20} />}
               <span style={{ fontSize: 12, fontWeight: 600 }}>{hero.name}</span>
-              <AnimatedNumber value={hero.stack} format={usd} style={{ fontSize: 13, fontWeight: 700, color: hero.isToAct ? "var(--f-accent)" : "var(--f-muted)", fontFamily: "var(--f-num-font)" }} />
-              {heroWon > 0 && <span style={{ fontSize: 12, fontWeight: 800, color: "var(--f-accent)", fontFamily: "var(--f-num-font)" }}>+{usd(heroWon)}</span>}
+              {/* Stack, captioned to match the opponent pods — so "$196" reads as chips-in-hand. */}
+              <div style={{ display: "flex", flexDirection: "column", alignItems: "center", lineHeight: 1.05 }}>
+                <AnimatedNumber value={hero.stack} format={usd} style={{ fontSize: 13, fontWeight: 700, color: hero.isToAct ? "var(--f-accent)" : "var(--f-muted)", fontFamily: "var(--f-num-font)" }} />
+                <span style={{ fontSize: 6.5, fontWeight: 800, letterSpacing: 0.7, color: "var(--f-faint)", textTransform: "uppercase" }}>Stack</span>
+              </div>
+              {heroWon > 0 && <span style={{ fontSize: 11, fontWeight: 800, letterSpacing: 0.3, textTransform: "uppercase", color: "var(--f-accent)", fontFamily: "var(--f-num-font)" }}>Won {usd(heroWon)}</span>}
             </motion.div>
           </motion.div>
         )}
@@ -900,6 +929,27 @@ export function RebuyOverlay({ view, desktop = false, onClose }: { view: TableVi
 /** First initial for an avatar chip. */
 const initial = (name: string): string => (name.trim()[0] ?? "?").toUpperCase();
 
+/** A player's profile picture — the image when set, else an initials chip. Falls
+ *  back to initials if the image fails to load. Used at the table, lobby, and chat. */
+export function Avatar({ name, url, size = 34, ring }: { name: string; url?: string | null; size?: number; ring?: boolean }) {
+  const [failed, setFailed] = useState(false);
+  const common: React.CSSProperties = {
+    width: size,
+    height: size,
+    borderRadius: 99,
+    flex: "none",
+    border: ring ? "2px solid var(--f-elevated)" : undefined,
+  };
+  if (url && !failed) {
+    return <img src={url} alt="" onError={() => setFailed(true)} style={{ ...common, objectFit: "cover", background: "var(--f-avatar-bg)" }} />;
+  }
+  return (
+    <div style={{ ...common, background: "var(--f-avatar-bg)", color: "var(--f-avatar-ink)", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 700, fontSize: Math.round(size * 0.4) }}>
+      {initial(name)}
+    </div>
+  );
+}
+
 /** Signed money for a net result (+$60 / −$30). Values are cents. */
 const signedUsd = (cents: number): string => (cents > 0 ? "+" : cents < 0 ? "−" : "") + usd(Math.abs(cents));
 
@@ -925,23 +975,23 @@ export function saveLastSession(net: number): void {
   }
 }
 
-/** Overlapping avatar stack of the seated players (initials). */
-function Avatars({ names, size = 34 }: { names: string[]; size?: number }) {
-  if (names.length === 0) return null;
-  const shown = names.slice(0, 5);
-  const extra = names.length - shown.length;
-  const chip = (label: string, i: number) => (
-    <div
-      key={i}
-      style={{ width: size, height: size, borderRadius: 99, background: "var(--f-avatar-bg)", color: "var(--f-avatar-ink)", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 700, fontSize: size * 0.38, border: "2px solid var(--f-elevated)", marginLeft: i ? -9 : 0 }}
-    >
-      {label}
-    </div>
-  );
+/** Overlapping avatar stack of the seated players (photo or initials). */
+function Avatars({ players, size = 34 }: { players: { name: string; avatarUrl: string | null }[]; size?: number }) {
+  if (players.length === 0) return null;
+  const shown = players.slice(0, 5);
+  const extra = players.length - shown.length;
   return (
     <div style={{ display: "flex" }}>
-      {shown.map((nm, i) => chip(initial(nm), i))}
-      {extra > 0 && chip(`+${extra}`, shown.length)}
+      {shown.map((p, i) => (
+        <div key={i} style={{ marginLeft: i ? -9 : 0 }}>
+          <Avatar name={p.name} url={p.avatarUrl} size={size} ring />
+        </div>
+      ))}
+      {extra > 0 && (
+        <div style={{ marginLeft: -9, width: size, height: size, borderRadius: 99, background: "var(--f-avatar-bg)", color: "var(--f-avatar-ink)", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 700, fontSize: size * 0.38, border: "2px solid var(--f-elevated)" }}>
+          +{extra}
+        </div>
+      )}
     </div>
   );
 }
@@ -1139,7 +1189,7 @@ function TableCard({ t }: { t: LobbyTableView }) {
         </div>
       </div>
       <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-        <Avatars names={t.seatNames} />
+        <Avatars players={t.players} />
         <div style={{ fontSize: 12.5, color: "var(--f-muted)" }}>
           {t.seated} playing · <span style={{ color: "var(--f-ink)", fontWeight: 600 }}>{full ? "table full" : `${open} seat${open === 1 ? "" : "s"} open`}</span>
         </div>
@@ -1292,6 +1342,79 @@ function MoneyField({ label, cents, onChange, min = 1, max }: { label: string; c
 
 // ---------------- settings / theme picker ----------------
 
+/** Your profile: avatar (tap to replace), unique username, and sign-out. */
+function ProfileSection() {
+  const me = useStore((s) => s.me);
+  const [username, setUsername] = useState(me?.username ?? "");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  if (!me) return null;
+
+  const dirty = username.trim() !== (me.username ?? "") && username.trim().length >= 3;
+
+  const saveUsername = async () => {
+    if (!dirty || busy) return;
+    setBusy(true);
+    setMsg(null);
+    const r = await claimUsername(username.trim());
+    setBusy(false);
+    if (r.ok) {
+      useStore.setState({ me: r.me });
+      setUsername(r.me.username ?? "");
+      setMsg({ ok: true, text: "Username updated" });
+    } else setMsg({ ok: false, text: r.error });
+  };
+
+  const onPickFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = ""; // allow re-picking the same file
+    if (!file) return;
+    setBusy(true);
+    setMsg(null);
+    const r = await uploadAvatar(file);
+    setBusy(false);
+    if (r.ok) {
+      useStore.setState({ me: { ...me, avatarUrl: r.avatarUrl } });
+      setMsg({ ok: true, text: "Photo updated" });
+    } else setMsg({ ok: false, text: r.error });
+  };
+
+  const doLogout = async () => {
+    await logout();
+    location.href = "/";
+  };
+
+  const input: React.CSSProperties = { flex: 1, minWidth: 0, background: "var(--f-bg)", border: "1px solid var(--f-surface-border)", borderRadius: 10, color: "var(--f-ink)", padding: "10px 12px", fontSize: 14, outline: "none" };
+
+  return (
+    <>
+      <div style={{ fontSize: 12, color: "var(--f-muted)", margin: "16px 0 12px" }}>Profile</div>
+      <div style={{ display: "flex", alignItems: "center", gap: 14, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 16, padding: 14 }}>
+        <button onClick={() => fileRef.current?.click()} title="Change photo" style={{ padding: 0, border: "none", background: "none", cursor: "pointer", position: "relative", lineHeight: 0 }}>
+          <Avatar name={me.username ?? me.email} url={me.avatarUrl} size={56} ring />
+          <span style={{ position: "absolute", right: -2, bottom: -2, width: 20, height: 20, borderRadius: 99, background: "var(--f-accent)", color: "var(--f-accent-ink)", fontSize: 11, display: "flex", alignItems: "center", justifyContent: "center", border: "2px solid var(--f-elevated)" }}>✎</span>
+        </button>
+        <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp" onChange={onPickFile} style={{ display: "none" }} />
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontSize: 13, fontWeight: 600, color: "var(--f-ink)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{me.email}</div>
+          <div style={{ fontSize: 11, color: "var(--f-faint)", marginTop: 2 }}>Tap your photo to change it</div>
+        </div>
+      </div>
+      <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+        <input value={username} maxLength={20} placeholder="username" onChange={(e) => setUsername(e.target.value)} style={input} />
+        <motion.button whileTap={dirty ? tap : undefined} disabled={!dirty || busy} onClick={saveUsername} style={{ padding: "0 16px", borderRadius: 10, border: "none", background: dirty ? "var(--f-primary)" : "var(--f-surface)", color: dirty ? "var(--f-primary-ink)" : "var(--f-faint)", fontSize: 13, fontWeight: 700, cursor: dirty ? "pointer" : "default" }}>
+          Save
+        </motion.button>
+      </div>
+      {msg && <div style={{ fontSize: 12, marginTop: 8, color: msg.ok ? "var(--f-status)" : "#e2726b" }}>{msg.text}</div>}
+      <button onClick={doLogout} style={{ marginTop: 12, width: "100%", padding: 12, borderRadius: 12, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", color: "var(--f-muted)", fontSize: 13, fontWeight: 600, cursor: "pointer" }}>
+        Sign out
+      </button>
+    </>
+  );
+}
+
 export function Settings({ current, onPick, onClose, view }: { current: ThemeId; onPick: (id: ThemeId) => void; onClose: () => void; view?: TableView | null }) {
   const swatch = (id: ThemeId): React.CSSProperties => {
     if (id === "neon") return { background: "radial-gradient(120% 90% at 50% 0%,#0d1a22,#05060a)", border: "1px solid rgba(34,211,238,.3)" };
@@ -1304,6 +1427,8 @@ export function Settings({ current, onPick, onClose, view }: { current: ThemeId;
       <div style={{ fontSize: 26, fontWeight: 700, letterSpacing: -0.5, margin: "6px 0 4px", fontFamily: "var(--f-brand-font)", fontStyle: "var(--f-brand-style)", color: "var(--f-brand-color)" }}>
         Settings
       </div>
+
+      <ProfileSection />
 
       {/* Host-only table controls (only shown while seated at a table you own). */}
       {isHost && view && (
@@ -1654,7 +1779,7 @@ function HostPlayers({ view }: { view: TableView }) {
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         {seats.map((s) => (
           <motion.div key={s.seatNo} layout style={{ display: "flex", alignItems: "center", gap: 11, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 13, padding: "11px 13px" }}>
-            <div style={{ width: 32, height: 32, borderRadius: 999, background: "var(--f-avatar-bg)", color: "var(--f-avatar-ink)", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 700, fontSize: 12, flexShrink: 0 }}>{initial(s.name)}</div>
+            <Avatar name={s.name} url={s.avatarUrl} size={32} />
             <div style={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: 6 }}>
               <span style={{ fontSize: 14, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{s.name}</span>
               {s.isYou && <span style={{ fontSize: 10.5, fontWeight: 700, color: "var(--f-accent)", flexShrink: 0 }}>YOU</span>}
@@ -1748,7 +1873,10 @@ function ChatBubble({ m }: { m: TableView["chat"][number] }) {
   const mine = m.isYou;
   return (
     <div style={{ display: "flex", flexDirection: "column", alignItems: mine ? "flex-end" : "flex-start", gap: 2 }}>
-      <span style={{ fontSize: 10.5, fontWeight: 700, color: mine ? "var(--f-accent)" : "var(--f-muted)", padding: "0 6px" }}>{mine ? "You" : m.name}</span>
+      <span style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 10.5, fontWeight: 700, color: mine ? "var(--f-accent)" : "var(--f-muted)", padding: "0 6px" }}>
+        {!mine && <Avatar name={m.name} url={m.avatarUrl} size={16} />}
+        {mine ? "You" : m.name}
+      </span>
       <div style={{ maxWidth: "82%", padding: "8px 12px", borderRadius: mine ? "14px 14px 4px 14px" : "14px 14px 14px 4px", background: mine ? "var(--f-accent)" : "var(--f-surface)", color: mine ? "var(--f-accent-ink)" : "var(--f-ink)", border: mine ? "none" : "1px solid var(--f-surface-border)", fontSize: 14, lineHeight: 1.35, wordBreak: "break-word", whiteSpace: "pre-wrap" }}>
         {m.text}
       </div>

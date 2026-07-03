@@ -1,17 +1,23 @@
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { WebSocket } from "ws";
 import { ClientMsg, type ClientMsg as TClientMsg, type ServerMsg } from "@kig/protocol";
 import type { Action } from "@kig/engine";
 import { SESSION_COOKIE, type AuthService } from "../auth";
-import { GATE_COOKIE, gateEnabled, verifyGate } from "../auth/gate";
+import { env } from "../env";
 import type { TableRegistry } from "../game/table";
 
 interface Conn {
   socket: WebSocket;
   userId: string | null;
   name: string | null;
+  avatarUrl: string | null;
   tableId: string | null;
 }
+
+/** Auto-close a table after this long with no activity (no hand, seat change, or host action). */
+const IDLE_TABLE_TTL_MS = 3 * 60 * 60 * 1000; // 3 hours
+/** How often the idle-table sweep runs. */
+const IDLE_SWEEP_INTERVAL_MS = 5 * 60 * 1000; // 5 minutes
 
 function parseCookies(header?: string): Record<string, string> {
   const out: Record<string, string> = {};
@@ -26,9 +32,10 @@ function parseCookies(header?: string): Record<string, string> {
 /**
  * Game connection handler. Validates every inbound frame with Zod, routes intents
  * to the authoritative Table, and re-broadcasts a redacted view to each client
- * after any change. Identity comes from the session cookie when present (an
- * authenticated user cannot masquerade as another); it falls back to the
- * client-supplied name only for un-authed dev play.
+ * after any change. Identity is bound ONCE at connection time from the session
+ * cookie — the client never asserts a userId, so it cannot masquerade as another
+ * player (host-only actions are now spoof-proof). The `/ws` upgrade also enforces
+ * an exact Origin match (WebSocket upgrades bypass CORS — this closes CSWSH).
  */
 export function registerGame(app: FastifyInstance, registry: TableRegistry, auth: AuthService): void {
   const tableSockets = new Map<string, Set<Conn>>();
@@ -51,8 +58,44 @@ export function registerGame(app: FastifyInstance, registry: TableRegistry, auth
     for (const c of lobbySockets) send(c.socket, { t: "lobby", tables: lobbyFor(c.userId) });
   };
 
-  app.get("/ws", { websocket: true }, (socket: WebSocket, req: FastifyRequest) => {
-    const conn: Conn = { socket, userId: null, name: null, tableId: null };
+  // Reap tables no one has touched in IDLE_TABLE_TTL_MS. Same close path as a host
+  // "delete": send anyone still watching a `closed` frame (they drop back to the
+  // lobby), then refresh the lobby list for everyone else.
+  const idleSweep = setInterval(() => {
+    const closed = registry.sweepIdle(IDLE_TABLE_TTL_MS);
+    if (closed.length === 0) return;
+    for (const tableId of closed) {
+      const conns = tableSockets.get(tableId);
+      if (conns) {
+        for (const c of conns) send(c.socket, { t: "closed", tableId });
+        tableSockets.delete(tableId);
+      }
+    }
+    broadcastLobby();
+  }, IDLE_SWEEP_INTERVAL_MS);
+  idleSweep.unref?.(); // the sweep alone must not keep the process (or a test) alive
+  app.addHook("onClose", () => clearInterval(idleSweep));
+
+  // Reject the upgrade unless the browser's Origin is exactly our app origin.
+  // Fail-closed: a missing or mismatched Origin never gets a socket.
+  const originCheck = async (req: FastifyRequest, reply: FastifyReply) => {
+    const origin = req.headers.origin;
+    if (!origin || origin !== env.PUBLIC_ORIGIN) {
+      return reply.code(403).send("forbidden origin");
+    }
+  };
+
+  app.get("/ws", { websocket: true, preValidation: originCheck }, async (socket: WebSocket, req: FastifyRequest) => {
+    // Bind identity from the session cookie ONCE, at connect. No valid session =>
+    // an unauthenticated socket that can only ping; every action requires auth.
+    const authed = await auth.userForSession(parseCookies(req.headers.cookie)[SESSION_COOKIE]);
+    const conn: Conn = {
+      socket,
+      userId: authed?.id ?? null,
+      name: authed ? (authed.username ?? authed.displayName) : null,
+      avatarUrl: authed ? await auth.avatarUrlForUser(authed) : null,
+      tableId: null,
+    };
     send(socket, { t: "welcome", serverNow: Date.now() });
 
     socket.on("message", async (raw: Buffer) => {
@@ -79,10 +122,11 @@ export function registerGame(app: FastifyInstance, registry: TableRegistry, auth
       return { tableId: conn.tableId, userId: conn.userId };
     }
 
-    /** The shared-password gate must be satisfied to see or touch any table. */
-    function gateOk(): boolean {
-      if (!gateEnabled()) return true;
-      return verifyGate(parseCookies(req.headers.cookie)[GATE_COOKIE]);
+    /** Every non-ping action requires a bound session identity. */
+    function requireAuth(): boolean {
+      if (conn.userId) return true;
+      send(socket, { t: "error", code: "AUTH", msg: "sign in to play" });
+      return false;
     }
 
     async function handle(msg: TClientMsg): Promise<void> {
@@ -91,12 +135,7 @@ export function registerGame(app: FastifyInstance, registry: TableRegistry, auth
           return send(socket, { t: "pong", text: msg.text, serverNow: Date.now() });
 
         case "lobby": {
-          if (!gateOk()) return send(socket, { t: "error", code: "LOCKED", msg: "enter the table password" });
-          // Identify the viewer (auth cookie wins; else the client-supplied id) so
-          // the lobby can flag the tables they host — same identity rule as `join`.
-          const authed = await auth.userForSession(parseCookies(req.headers.cookie)[SESSION_COOKIE]);
-          if (authed) conn.userId = authed.id;
-          else if (msg.userId) conn.userId = msg.userId;
+          if (!requireAuth()) return;
           // Moving to the lobby view leaves the table's broadcast set (the seat,
           // if any, stays — it's keyed by userId in the Table, not the socket).
           if (conn.tableId) tableSockets.get(conn.tableId)?.delete(conn);
@@ -106,28 +145,16 @@ export function registerGame(app: FastifyInstance, registry: TableRegistry, auth
         }
 
         case "create": {
-          if (!gateOk()) return send(socket, { t: "error", code: "LOCKED", msg: "enter the table password" });
-          // Resolve identity (auth cookie wins) so the creator owns the table — the
-          // lobby subscribe usually set conn.userId already, but be robust either way.
-          const authed = await auth.userForSession(parseCookies(req.headers.cookie)[SESSION_COOKIE]);
-          if (authed) conn.userId = authed.id;
+          if (!requireAuth()) return;
           const table = registry.create(msg, conn.userId ?? undefined); // validates cross-field constraints (throws → REJECTED)
           send(socket, { t: "created", tableId: table.id });
           return broadcastLobby();
         }
 
         case "join": {
-          const cookies = parseCookies(req.headers.cookie);
-          // Shared-password gate: no cookie, no table.
-          if (gateEnabled() && !verifyGate(cookies[GATE_COOKIE])) {
-            return send(socket, { t: "error", code: "LOCKED", msg: "enter the table password" });
-          }
+          if (!requireAuth()) return;
           const table = registry.get(msg.tableId);
           if (!table) return send(socket, { t: "error", code: "NO_TABLE", msg: "that table no longer exists" });
-          // Authenticated identity wins; client-supplied is dev-only fallback.
-          const authed = await auth.userForSession(cookies[SESSION_COOKIE]);
-          conn.userId = authed?.id ?? msg.userId;
-          conn.name = authed?.displayName ?? msg.name;
           if (conn.tableId && conn.tableId !== msg.tableId) tableSockets.get(conn.tableId)?.delete(conn); // drop a prior table's set
           conn.tableId = msg.tableId;
           lobbySockets.delete(conn); // now watching a table, not the lobby
@@ -140,7 +167,7 @@ export function registerGame(app: FastifyInstance, registry: TableRegistry, auth
 
         case "sit": {
           const { tableId, userId } = requireTable();
-          registry.get(tableId)!.sit(userId, conn.name ?? "Player", msg.seatNo, msg.buyIn);
+          registry.get(tableId)!.sit(userId, conn.name ?? "Player", msg.seatNo, msg.buyIn, conn.avatarUrl);
           return broadcast(tableId);
         }
 
@@ -152,7 +179,7 @@ export function registerGame(app: FastifyInstance, registry: TableRegistry, auth
 
         case "chat": {
           const { tableId, userId } = requireTable();
-          registry.get(tableId)!.postChat(userId, conn.name ?? "Player", msg.text);
+          registry.get(tableId)!.postChat(userId, conn.name ?? "Player", msg.text, conn.avatarUrl);
           return broadcast(tableId);
         }
 

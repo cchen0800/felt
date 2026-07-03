@@ -45,14 +45,29 @@ LaunchAgent `com.chris.kig` on :18091; the server also serves the built PWA.
 run migrations by itself — `deploy/run.sh` now runs `pnpm db:migrate` on startup (using `kig.env`'s
 DATABASE_URL), so a kickstart applies pending migrations before booting. Generate migrations with
 `pnpm db:generate` and commit the `apps/server/drizzle/` files.
+⚠ **New native deps** (`sharp`, `google-auth-library`, `@fastify/{helmet,multipart,rate-limit}`):
+rsync excludes `node_modules`, so run `pnpm install` on the Mini after deploying dep changes (sharp
+pulls a darwin-arm64 binary).
 
-Next: **per-user auth (SECURITY)** — identity is currently client-asserted (the client's
-`userId`); the shared Caddy password gates entry but doesn't verify *who* you are, so host-only
-actions (delete/close table, deal, add/remove bots, last-hand) trust a spoofable id. Wire the
-magic-link session (Resend key → opaque Postgres sessions) so `auth.userForSession` returns a real
-identity and `conn.userId` is bound to it — that closes the host-action impersonation gap. (Mitigated
-for now: no raw `userId` is sent over the wire, so a victim's id can't be read off the network.)
-Phase 2: antes/straddles, run-it-twice, insurance, rebuys, table-config screen.
+**Auth = Google OAuth** (`GET /auth/google/start` → PKCE code flow → opaque Postgres session in the
+`felt_session` cookie). `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`/`SESSION_SECRET`/`PUBLIC_ORIGIN` live
+in `kig.env`; the client id/secret are **shared with the oauth2-proxy gate** (same Google Web client,
+project "Endorsed CRM", secret sourced from `/Users/chris/hosting/oauth2-proxy/oauth2-proxy.cfg`).
+⚠ The live host is **`felt.leveragedxlabs.com`** (kig. isn't a Cloudflare hostname yet), so
+`PUBLIC_ORIGIN=https://felt.leveragedxlabs.com` and the OAuth **redirect URI must be
+`https://felt.leveragedxlabs.com/auth/google/callback`** (add it to the Google client; kig.'s is
+pre-registered for the eventual cutover). `PUBLIC_ORIGIN` is also the sole allowed WebSocket Origin.
+Identity is server-authoritative: the client sends no `userId`; `conn.userId` is bound from the
+session at connect, the `/ws` upgrade enforces an exact `Origin` match, and host-only actions are now
+spoof-proof. Users pick a **unique username** and set a **profile picture** (defaults to their Google
+photo; custom uploads are re-encoded via `sharp`, stored in the `avatars` table, served id-free at
+`/avatars/<avatar_key>`). The old shared password gate is removed.
+⚠ **One-time cutover for the auth switch:** legacy tables hold client-asserted `u_xxxx` seat/host ids
+that will never match a real user uuid → after deploying, run `TRUNCATE game_tables CASCADE;` once
+(close open tables first; the seat/host/ledger columns stay `text` because bots still use `bot_*` ids).
+
+Next (Phase 2): antes/straddles, run-it-twice, insurance, rebuys, table-config screen. Optional
+follow-ups: account deletion, host audit log, per-user rate-limit aggregation.
 
 ## Context graph
 - **Domain:** ventures / side-project · **Tier:** 2

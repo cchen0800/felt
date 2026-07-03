@@ -9,6 +9,13 @@ export default defineConfig({
     tailwindcss(),
     VitePWA({
       registerType: "autoUpdate",
+      // The SPA navigation fallback must NOT swallow server routes — otherwise the
+      // Google OAuth redirect (/auth/google/*), avatar images, the WebSocket, and
+      // health check would be served index.html from the cache instead of hitting
+      // the server. Keep them off the precache too (they're dynamic / auth'd).
+      workbox: {
+        navigateFallbackDenylist: [/^\/auth/, /^\/avatars/, /^\/ws/, /^\/healthz/],
+      },
       manifest: {
         name: "Kig",
         short_name: "Kig",
@@ -33,6 +40,7 @@ export default defineConfig({
     proxy: {
       "/ws": { target: "ws://localhost:3000", ws: true },
       "/auth": "http://localhost:3000",
+      "/avatars": "http://localhost:3000",
       "/healthz": "http://localhost:3000",
     },
   },

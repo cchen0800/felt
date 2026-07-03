@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { checkGate, gateLogin } from "./api";
-import { Dock, Home, HostControls, OvalTable, PrimaryBtn, SeatPicker, SessionSummary, Settings, Settle, TableChat } from "./components";
-import { connect, deleteTable, enterLobby, landing, setName } from "./socket";
+import { claimUsername, fetchMe, GOOGLE_LOGIN_URL } from "./api";
+import { Avatar, Dock, Home, HostControls, OvalTable, PrimaryBtn, SeatPicker, SessionSummary, Settings, Settle, TableChat } from "./components";
+import { connect, deleteTable, enterLobby, landing } from "./socket";
 import { useStore } from "./store";
 import { itemV, screenV, staggerV, tap, toastV } from "./motion";
 import { loadThemeId, setTheme, type ThemeId } from "./themes";
@@ -11,20 +11,28 @@ import { loadThemeId, setTheme, type ThemeId } from "./themes";
 type Screen = "table" | "settings" | "settle" | "host" | "summary";
 
 export function App() {
-  const { view, name, gated, mode, watching } = useStore();
+  const { view, me, mode, watching } = useStore();
+  const [booted, setBooted] = useState(false);
   const [screen, setScreen] = useState<Screen>("table");
   const [theme, setThemeState] = useState<ThemeId>(loadThemeId());
   const desktop = useIsDesktop();
 
+  // Resolve the signed-in user on boot (session cookie → /auth/me).
   useEffect(() => {
-    checkGate().then((ok) => {
-      useStore.setState({ gated: ok });
-      if (ok) {
-        connect();
-        if (useStore.getState().name) landing(); // lobby, or straight into a ?t= invite table
-      }
+    fetchMe().then((m) => {
+      useStore.setState({ me: m });
+      setBooted(true);
     });
   }, []);
+
+  // Once signed in AND named, open the socket and land (lobby or ?t= invite).
+  const authedAndNamed = !!me && !me.needsUsername;
+  useEffect(() => {
+    if (authedAndNamed) {
+      connect();
+      landing();
+    }
+  }, [authedAndNamed]);
 
   // Returning to the lobby (left/closed table, invite miss) clears any overlay
   // screen — otherwise a stale "settle"/"summary" would hijack the next table you
@@ -38,13 +46,12 @@ export function App() {
     setThemeState(id);
   };
 
-  // Plain early-returns for the top-level splash → gate → name → app states.
-  // (A root AnimatePresence mode="wait" here froze mid-exit on the splash→app
-  // swap under React 19 StrictMode — see HANDOFF.md. The transitions that matter
-  // live in AppShell's inner AnimatePresence.)
-  if (gated === null) return <Splash>Loading…</Splash>;
-  if (!gated) return <GateScreen />;
-  if (!name) return <NameGate />;
+  // Plain early-returns for the top-level splash → login → username → app states.
+  // (A root AnimatePresence mode="wait" here froze mid-exit under React 19
+  // StrictMode — see HANDOFF.md. The transitions that matter live in AppShell.)
+  if (!booted) return <Splash>Loading…</Splash>;
+  if (!me) return <LoginScreen />;
+  if (me.needsUsername) return <UsernameClaim />;
   return <AppShell desktop={desktop} screen={screen} setScreen={setScreen} theme={theme} pickTheme={pickTheme} view={view} mode={mode} watching={watching} />;
 }
 
@@ -248,57 +255,69 @@ function WatchBar({ onTakeSeat }: { onTakeSeat: () => void }) {
   );
 }
 
-function GateScreen() {
-  const [name, setName] = useState(localStorage.getItem("felt.name") ?? "");
-  const [pw, setPw] = useState("");
-  const [err, setErr] = useState("");
-  const [busy, setBusy] = useState(false);
+/** The Google "G" mark (brand-colored), inline so it needs no external asset. */
+function GoogleG() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden style={{ flex: "none" }}>
+      <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
+      <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
+      <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
+      <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
+    </svg>
+  );
+}
 
-  const submit = async () => {
-    if (!name.trim() || !pw || busy) return;
-    setBusy(true);
-    setErr("");
-    const ok = await gateLogin(pw);
-    setBusy(false);
-    if (!ok) return setErr("Wrong password");
-    useStore.setState({ gated: true });
-    setName(name.trim());
-    connect();
-    landing(); // lobby, or straight into a ?t= invite table
-  };
-
-  const ready = !!name.trim() && !!pw && !busy;
-  const input: React.CSSProperties = { width: "100%", maxWidth: 320, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 16, color: "var(--f-ink)", padding: 16, fontSize: 16, textAlign: "center", outline: "none" };
-
+/** Front door: sign in with Google (a top-level navigation to the server route). */
+function LoginScreen() {
   return (
     <Gate>
       <motion.div variants={itemV} style={{ fontSize: 46, fontWeight: 700, letterSpacing: -1.2, fontFamily: "var(--f-brand-font)", fontStyle: "var(--f-brand-style)", color: "var(--f-brand-color)" }}>Kig</motion.div>
-      <motion.div variants={itemV} style={{ fontSize: 14, color: "var(--f-muted)", textAlign: "center", maxWidth: 250, lineHeight: 1.5, marginBottom: 2 }}>Private No-Limit Hold'em with friends.</motion.div>
-      <motion.input variants={itemV} autoFocus value={name} placeholder="Your name" maxLength={24} onChange={(e) => setName(e.target.value)} style={input} />
-      <motion.input variants={itemV} type="password" value={pw} placeholder="Table password" onChange={(e) => setPw(e.target.value)} onKeyDown={(e) => e.key === "Enter" && submit()} style={input} />
-      <AnimatePresence>{err && <motion.div initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} style={{ color: "#e2726b", fontSize: 13 }}>{err}</motion.div>}</AnimatePresence>
-      <motion.button variants={itemV} whileTap={ready ? tap : undefined} disabled={!ready} onClick={submit} style={{ width: "100%", maxWidth: 320, padding: 16, borderRadius: 16, background: ready ? "var(--f-primary)" : "var(--f-surface)", color: ready ? "var(--f-primary-ink)" : "var(--f-faint)", border: "none", fontSize: 15, fontWeight: 700, cursor: ready ? "pointer" : "default", boxShadow: ready ? "var(--f-primary-shadow)" : "none" }}>
-        {busy ? "Checking…" : "Enter lobby →"}
-      </motion.button>
+      <motion.div variants={itemV} style={{ fontSize: 14, color: "var(--f-muted)", textAlign: "center", maxWidth: 250, lineHeight: 1.5, marginBottom: 6 }}>Private No-Limit Hold'em with friends.</motion.div>
+      <motion.a
+        variants={itemV}
+        href={GOOGLE_LOGIN_URL}
+        style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 10, width: "100%", maxWidth: 320, padding: 15, borderRadius: 16, background: "#fff", color: "#1f1f1f", border: "none", fontSize: 15, fontWeight: 600, textDecoration: "none", boxShadow: "0 4px 14px rgba(0,0,0,.25)" }}
+      >
+        <GoogleG /> Continue with Google
+      </motion.a>
+      <motion.div variants={itemV} style={{ fontSize: 11, color: "var(--f-faint)", textAlign: "center", maxWidth: 260, lineHeight: 1.5 }}>
+        We use your Google account only to sign you in and set up your profile.
+      </motion.div>
     </Gate>
   );
 }
 
-function NameGate() {
+/** First-run (or forced) handle claim: pick a unique username before entering. */
+function UsernameClaim() {
+  const me = useStore((s) => s.me);
   const [value, setValue] = useState("");
-  const go = () => {
-    if (!value.trim()) return;
-    setName(value.trim());
-    landing(); // lobby, or straight into a ?t= invite table
+  const [err, setErr] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const go = async () => {
+    const u = value.trim();
+    if (!u || busy) return;
+    setBusy(true);
+    setErr("");
+    const r = await claimUsername(u);
+    setBusy(false);
+    if (r.ok) useStore.setState({ me: r.me }); // needsUsername now false → App advances
+    else setErr(r.error);
   };
+
+  const ready = value.trim().length >= 3 && !busy;
   const input: React.CSSProperties = { width: "100%", maxWidth: 300, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 16, color: "var(--f-ink)", padding: 16, fontSize: 16, textAlign: "center", outline: "none" };
+
   return (
     <Gate>
-      <motion.div variants={itemV} style={{ fontSize: 46, fontWeight: 700, letterSpacing: -1.2, fontFamily: "var(--f-brand-font)", fontStyle: "var(--f-brand-style)", color: "var(--f-brand-color)" }}>Kig</motion.div>
-      <motion.input variants={itemV} autoFocus value={value} placeholder="Your name" maxLength={24} onChange={(e) => setValue(e.target.value)} onKeyDown={(e) => e.key === "Enter" && go()} style={input} />
-      <motion.div variants={itemV} style={{ width: "100%", maxWidth: 300 }}>
-        <PrimaryBtn label="Enter lobby →" onClick={go} />
-      </motion.div>
+      <motion.div variants={itemV}>{me?.avatarUrl ? <Avatar name={value || "?"} url={me.avatarUrl} size={64} ring /> : null}</motion.div>
+      <motion.div variants={itemV} style={{ fontSize: 26, fontWeight: 700, letterSpacing: -0.6, fontFamily: "var(--f-brand-font)", fontStyle: "var(--f-brand-style)", color: "var(--f-brand-color)" }}>Pick a username</motion.div>
+      <motion.div variants={itemV} style={{ fontSize: 13, color: "var(--f-muted)", textAlign: "center", maxWidth: 260, lineHeight: 1.5 }}>This is how you'll show up at the table. 3–20 letters, numbers or underscores.</motion.div>
+      <motion.input variants={itemV} autoFocus value={value} placeholder="username" maxLength={20} onChange={(e) => setValue(e.target.value)} onKeyDown={(e) => e.key === "Enter" && go()} style={input} />
+      <AnimatePresence>{err && <motion.div initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} style={{ color: "#e2726b", fontSize: 13 }}>{err}</motion.div>}</AnimatePresence>
+      <motion.button variants={itemV} whileTap={ready ? tap : undefined} disabled={!ready} onClick={go} style={{ width: "100%", maxWidth: 300, padding: 16, borderRadius: 16, background: ready ? "var(--f-primary)" : "var(--f-surface)", color: ready ? "var(--f-primary-ink)" : "var(--f-faint)", border: "none", fontSize: 15, fontWeight: 700, cursor: ready ? "pointer" : "default", boxShadow: ready ? "var(--f-primary-shadow)" : "none" }}>
+        {busy ? "Claiming…" : "Claim & play →"}
+      </motion.button>
     </Gate>
   );
 }

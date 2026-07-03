@@ -140,6 +140,88 @@ describe("game durability — snapshot / restore (in-memory store)", () => {
   });
 });
 
+describe("idle-table auto-close (registry.sweepIdle)", () => {
+  const TTL = 3 * 60 * 60 * 1000; // 3 hours
+  // A mutable clock the test advances by hand — mirrors realClock's epoch ms.
+  const movableClock = (t: { ms: number }) => ({ now: () => t.ms, schedule: () => 0, cancel: () => {} });
+
+  it("removes only tables idle past the TTL and cascades the DB delete", async () => {
+    const t = { ms: 0 };
+    const store = new InMemoryGameStore();
+    const reg = new TableRegistry(store, movableClock(t));
+
+    reg.getOrCreate("A").sit("u0", "Alice", 0, 100); // last active at ms=0
+    t.ms = 1000;
+    reg.getOrCreate("B").sit("u1", "Bob", 0, 100); // last active at ms=1000
+    await reg.flush();
+
+    t.ms = TTL + 1; // A has been idle > 3h; B has not (idle since ms=1000)
+    const closed = reg.sweepIdle(TTL);
+
+    expect(closed).toEqual(["A"]);
+    expect(reg.get("A")).toBeUndefined();
+    expect(reg.get("B")).toBeDefined();
+    await reg.flush(); // drain the cascading deleteTable enqueued by remove()
+    expect((await store.loadTables()).map((s) => s.id)).toEqual(["B"]);
+  });
+
+  it("keeps a table alive while activity keeps touching it", async () => {
+    const t = { ms: 0 };
+    const reg = new TableRegistry(new InMemoryGameStore(), movableClock(t));
+    reg.getOrCreate("A").sit("u0", "Alice", 0, 100);
+
+    t.ms = TTL - 1;
+    reg.get("A")!.topUp("u0", 50); // fresh activity just before the deadline → resets the clock
+    t.ms = TTL + 1; // only 2ms since the top-up
+    expect(reg.sweepIdle(TTL)).toEqual([]);
+    expect(reg.get("A")).toBeDefined();
+  });
+
+  it("a bot-only table earns no activity from its own hands, so it still ages out", () => {
+    const t = { ms: 0 };
+    const reg = new TableRegistry(new InMemoryGameStore(), movableClock(t));
+    const tbl = reg.getOrCreate("A");
+    // Three bots, no humans (first to sit hosts, so the bot can start the hand).
+    tbl.sit("bot_random_a", "B0", 0, 100);
+    tbl.sit("bot_random_b", "B1", 1, 100);
+    tbl.sit("bot_random_c", "B2", 2, 100); // seating bumped activity to ms=0
+
+    t.ms = 60_000;
+    tbl.startHand("bot_random_a", showdownDeck());
+    tbl.act("bot_random_a", { kind: "call" });
+    tbl.act("bot_random_b", { kind: "call" });
+    tbl.act("bot_random_c", { kind: "check" });
+    for (let street = 0; street < 3; street++) {
+      tbl.act("bot_random_b", { kind: "check" });
+      tbl.act("bot_random_c", { kind: "check" });
+      tbl.act("bot_random_a", { kind: "check" });
+    }
+    expect(tbl.hand!.street).toBe("complete");
+    // The hand completed at ms=60_000, but with no human seated the activity clock
+    // stays at the last human touch (the sits at ms=0).
+    expect(tbl.lastActivity()).toBe(0);
+
+    t.ms = TTL + 1;
+    expect(reg.sweepIdle(TTL)).toEqual(["A"]); // aged out despite bots still playing
+  });
+
+  it("seeds idle age from the persisted snapshot so it survives a restart", async () => {
+    const t = { ms: 0 };
+    const store = new InMemoryGameStore();
+    const reg = new TableRegistry(store, movableClock(t));
+    reg.getOrCreate("A").sit("u0", "Alice", 0, 100); // persisted with updatedAt=0
+    await reg.flush();
+
+    // Reboot > 3h later: the restored table must remember it was last active at ms=0,
+    // not treat boot as fresh activity.
+    t.ms = TTL + 1;
+    const reg2 = new TableRegistry(store, movableClock(t));
+    await reg2.rehydrate();
+    expect(reg2.get("A")).toBeDefined();
+    expect(reg2.sweepIdle(TTL)).toEqual(["A"]); // aged from persisted updatedAt, not boot time
+  });
+});
+
 /**
  * An ASYNC store that (a) makes saveTable slower than appendHand and (b) enforces
  * the completed_hands -> game_tables foreign key. This reproduces the real
