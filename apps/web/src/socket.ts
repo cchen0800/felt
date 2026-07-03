@@ -14,7 +14,7 @@ let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 // what happened. When the board grows within the same hand (flop→turn→river),
 // we hold the just-finished state on screen for a short beat before revealing
 // the new card, so the deal reads. Non-street updates apply immediately.
-const STREET_BEAT_MS = 550;
+const STREET_BEAT_MS = 1000;
 let pacedView: TableView | null = null; // newest view held during a beat
 let paceTimer: ReturnType<typeof setTimeout> | undefined;
 

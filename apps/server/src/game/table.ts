@@ -737,6 +737,7 @@ export class Table {
         let status: SeatView["status"] = "idle";
         let hasCards = false;
         let holeCards: [string, string] | null = null;
+        let lastAction: SeatView["lastAction"] = null;
 
         // True iff this seat's CURRENT occupant is the one who was dealt into the
         // current/just-finished hand. Between hands a completed hand's cards,
@@ -755,6 +756,7 @@ export class Table {
             if (h.street !== "complete") stack = n(p.stack);
             committed = n(p.committedThisRound);
             status = p.status;
+            if (p.lastAction) lastAction = { kind: p.lastAction.kind, amount: n(p.lastAction.amount) };
             hasCards = p.holeCards !== null && p.status !== "folded";
             const canReveal = isYou || (h.street === "complete" && this.reveal.has(seat.seatNo));
             if (hasCards && canReveal && p.holeCards) holeCards = [p.holeCards[0], p.holeCards[1]];
@@ -782,6 +784,7 @@ export class Table {
           isHost: this.hostUserId === seat.userId,
           isButton: this.buttonSeat === seat.seatNo && dealtHere,
           isToAct: h ? h.toAct === seat.seatNo : false,
+          lastAction,
         };
       });
 

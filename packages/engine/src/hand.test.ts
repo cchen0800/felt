@@ -126,6 +126,52 @@ describe("all-in side pot (rigged deck)", () => {
   });
 });
 
+describe("lastAction (UI action badges)", () => {
+  const la = (s: HandState, seat: number) => s.players.find((p) => p.seat === seat)!.lastAction;
+
+  it("classifies raise/call/check/bet/fold and clears on street advance", () => {
+    // 3-handed, blinds 1/2, stacks 100. Preflop toAct = seat0 (btn = UTG).
+    let s: HandState = createHand({ smallBlind: 1, bigBlind: 2 }, [
+      { seat: 0, stack: 100 },
+      { seat: 1, stack: 100 },
+      { seat: 2, stack: 100 },
+    ], 0, deckWith([]));
+
+    s = applyAction(s, { kind: "raise", to: 6 }); // over the BB → a raise
+    expect(la(s, 0)).toEqual({ kind: "raise", amount: 6n });
+
+    s = applyAction(s, { kind: "call" }); // SB completes to 6
+    expect(la(s, 1)).toEqual({ kind: "call", amount: 6n });
+
+    s = applyAction(s, { kind: "call" }); // BB calls to 6 → flop
+    expect(s.street).toBe("flop");
+    // Every seat's badge clears when the street turns over.
+    for (const seat of [0, 1, 2]) expect(la(s, seat)).toBeNull();
+
+    // Postflop order: seat1, seat2, seat0.
+    s = applyAction(s, { kind: "check" });
+    expect(la(s, 1)).toEqual({ kind: "check", amount: 0n });
+
+    s = applyAction(s, { kind: "raise", to: 10 }); // no bet yet this street → a bet
+    expect(la(s, 2)).toEqual({ kind: "bet", amount: 10n });
+
+    s = applyAction(s, { kind: "fold" });
+    expect(la(s, 0)).toEqual({ kind: "fold", amount: 0n });
+  });
+
+  it("marks a call that puts a seat all-in as 'allin'", () => {
+    // seat1 has only 20 behind; calling seat0's raise-to-40 puts them all-in.
+    let s: HandState = createHand({ smallBlind: 1, bigBlind: 2 }, [
+      { seat: 0, stack: 100 },
+      { seat: 1, stack: 20 },
+      { seat: 2, stack: 100 },
+    ], 0, deckWith([]));
+    s = applyAction(s, { kind: "raise", to: 40 });
+    s = applyAction(s, { kind: "call" }); // seat1 all-in for 20
+    expect(la(s, 1)).toEqual({ kind: "allin", amount: 20n });
+  });
+});
+
 describe("short all-in does NOT reopen betting (audit C1/C2/C3)", () => {
   it("a player who already raised cannot re-raise a short all-in, but can call", () => {
     // seats 0(btn,200),1(SB,200),2(BB,28). blinds 1/2.

@@ -111,6 +111,12 @@ export const SeatView = z.object({
   isHost: z.boolean(),
   isButton: z.boolean(),
   isToAct: z.boolean(),
+  /** What this seat last did this betting round, for the action badge
+   *  (RAISE/CALL/CHECK/…). `amount` is the total chips committed this round.
+   *  null before the seat acts and after each street advance. */
+  lastAction: z
+    .object({ kind: z.enum(["fold", "check", "call", "bet", "raise", "allin"]), amount: z.number().nonnegative() })
+    .nullable(),
 });
 export type SeatView = z.infer<typeof SeatView>;
 

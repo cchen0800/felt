@@ -28,6 +28,10 @@ export interface Player {
   status: SeatStatus;
   hasActed: boolean; // has acted at least once this betting round
   canReopen: boolean; // may raise (hasn't acted since the last FULL raise)
+  /** What this seat last did THIS betting round, for the UI action badge
+   *  (RAISE/CALL/CHECK/…). `amount` is the total chips committed this round.
+   *  Cleared on every street advance and at the start of a new hand. */
+  lastAction: { kind: "fold" | "check" | "call" | "bet" | "raise" | "allin"; amount: bigint } | null;
 }
 
 export interface HandConfig {
@@ -160,6 +164,7 @@ export function createHand(
       status: "active" as SeatStatus,
       hasActed: false,
       canReopen: true,
+      lastAction: null,
     }))
     .sort((a, b) => a.seat - b.seat);
 
@@ -250,6 +255,9 @@ export function applyAction(prev: HandState, action: Action): HandState {
   const seat = s.toAct;
   const p = player(s, seat);
   const la = legalActions(s)!;
+  // Captured before the raise case mutates s.currentBet: with no bet yet to
+  // match, an aggressive action is a "bet"; otherwise it's a "raise".
+  const opening = s.currentBet === 0n;
 
   switch (action.kind) {
     case "fold":
@@ -290,6 +298,18 @@ export function applyAction(prev: HandState, action: Action): HandState {
       break;
     }
   }
+
+  // Record what the seat just did, for the client's action badge. `amount` is the
+  // running total committed this round, so it matches the chips shown in front.
+  const allin = p.status === "allin";
+  p.lastAction =
+    action.kind === "fold"
+      ? { kind: "fold", amount: 0n }
+      : action.kind === "check"
+        ? { kind: "check", amount: 0n }
+        : action.kind === "call"
+          ? { kind: allin ? "allin" : "call", amount: p.committedThisRound }
+          : { kind: allin ? "allin" : opening ? "bet" : "raise", amount: p.committedThisRound };
 
   p.hasActed = true;
   p.canReopen = false; // the actor cannot act again until a later full raise reopens them
@@ -332,6 +352,7 @@ function settle(s: HandState) {
 function advanceStreet(s: HandState) {
   for (const p of s.players) {
     p.committedThisRound = 0n;
+    p.lastAction = null; // a new street: last-round action badges clear
     if (p.status === "active") {
       p.hasActed = false;
       p.canReopen = true;
