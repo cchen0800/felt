@@ -100,6 +100,7 @@ export function joinTable(tableId: string, watch = false) {
 }
 
 export const sit = (seatNo: number, buyIn: number) => send({ t: "sit", seatNo, buyIn });
+export const sendChat = (text: string) => send({ t: "chat", text });
 export const topUp = (amount: number) => send({ t: "topUp", amount });
 export const leave = () => send({ t: "leave" });
 export const startHand = () => send({ t: "startHand" });

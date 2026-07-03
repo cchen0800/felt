@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useSpring, useTransform } from "framer-motion";
 import { BOT_STYLE_META, type BotStyle, type LobbyTableView, type SeatView, type TableView } from "@kig/protocol";
-import { act, addBot, createTable, deleteTable, joinTable, lastHand, leave, removeBot, setAutoDeal, setPaused, sit, startHand, topUp } from "./socket";
+import { act, addBot, createTable, deleteTable, joinTable, lastHand, leave, removeBot, sendChat, setAutoDeal, setPaused, sit, startHand, topUp } from "./socket";
 import { useStore } from "./store";
 import { betTrayRowV, betTrayV, dockV, itemV, quick, snappy, soft, staggerV, tap } from "./motion";
 import { THEMES, type ThemeId } from "./themes";
@@ -1738,6 +1738,121 @@ export function HostControls({ view, desktop = false, onSettle }: { view: TableV
       <div style={{ fontSize: 19, fontWeight: 800, letterSpacing: -0.3 }}>Host controls</div>
       <HostControlsBody view={view} onSettle={onSettle} />
     </div>
+  );
+}
+
+// ---------------- table chat ----------------
+
+/** One chat line — your own messages right-aligned in an accent bubble. */
+function ChatBubble({ m }: { m: TableView["chat"][number] }) {
+  const mine = m.isYou;
+  return (
+    <div style={{ display: "flex", flexDirection: "column", alignItems: mine ? "flex-end" : "flex-start", gap: 2 }}>
+      <span style={{ fontSize: 10.5, fontWeight: 700, color: mine ? "var(--f-accent)" : "var(--f-muted)", padding: "0 6px" }}>{mine ? "You" : m.name}</span>
+      <div style={{ maxWidth: "82%", padding: "8px 12px", borderRadius: mine ? "14px 14px 4px 14px" : "14px 14px 14px 4px", background: mine ? "var(--f-accent)" : "var(--f-surface)", color: mine ? "var(--f-accent-ink)" : "var(--f-ink)", border: mine ? "none" : "1px solid var(--f-surface-border)", fontSize: 14, lineHeight: 1.35, wordBreak: "break-word", whiteSpace: "pre-wrap" }}>
+        {m.text}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Table chat: a floating toggle (top-right, with an unread badge) opening a
+ * message panel — a bottom sheet on mobile, a right drawer on desktop. Messages
+ * ride the table view broadcast (view.chat), so there's no separate socket state.
+ */
+export function TableChat({ view, desktop = false }: { view: TableView; desktop?: boolean }) {
+  const messages = view.chat ?? [];
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState("");
+  const [seen, setSeen] = useState(messages.length);
+  const listRef = useRef<HTMLDivElement>(null);
+  const unread = open ? 0 : Math.max(0, messages.length - seen);
+
+  // Catch "seen" up while open, and keep the list pinned to the newest message.
+  useEffect(() => {
+    if (open) setSeen(messages.length);
+  }, [open, messages.length]);
+  useEffect(() => {
+    if (open && listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight;
+  }, [open, messages.length]);
+
+  const send = () => {
+    const t = text.trim();
+    if (!t) return;
+    sendChat(t);
+    setText("");
+  };
+
+  return (
+    <>
+      <motion.button
+        whileTap={tap}
+        onClick={() => setOpen((o) => !o)}
+        aria-label="Table chat"
+        style={{ position: "absolute", top: 58, right: 14, zIndex: 7, width: 40, height: 40, borderRadius: 99, background: open ? "var(--f-accent)" : "var(--f-surface)", border: open ? "none" : "1px solid var(--f-surface-border)", color: open ? "var(--f-accent-ink)" : "var(--f-ink)", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 17, boxShadow: "0 4px 14px rgba(0,0,0,.35)" }}
+      >
+        💬
+        {unread > 0 && (
+          <span style={{ position: "absolute", top: -4, right: -4, minWidth: 18, height: 18, padding: "0 4px", borderRadius: 99, background: "var(--f-down)", color: "#fff", fontSize: 10, fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "center", border: "2px solid var(--f-elevated)" }}>
+            {unread > 9 ? "9+" : unread}
+          </span>
+        )}
+      </motion.button>
+
+      <AnimatePresence>
+        {open && (
+          <>
+            <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={() => setOpen(false)} style={{ position: "absolute", inset: 0, zIndex: 8, background: "rgba(0,0,0,.4)" }} />
+            <motion.div
+              initial={desktop ? { opacity: 0, x: 24 } : { y: "100%" }}
+              animate={desktop ? { opacity: 1, x: 0 } : { y: 0 }}
+              exit={desktop ? { opacity: 0, x: 24 } : { y: "100%" }}
+              transition={snappy}
+              style={{
+                position: "absolute",
+                zIndex: 9,
+                display: "flex",
+                flexDirection: "column",
+                background: "var(--f-elevated)",
+                border: "1px solid var(--f-surface-border)",
+                boxShadow: "0 -18px 46px rgba(0,0,0,.45)",
+                ...(desktop
+                  ? { top: 0, right: 0, bottom: 0, width: 340 }
+                  : { left: 0, right: 0, bottom: 0, height: "62%", borderRadius: "20px 20px 0 0" }),
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "14px 16px", borderBottom: "1px solid var(--f-surface-border)", flex: "none" }}>
+                <span style={{ fontSize: 15, fontWeight: 800, letterSpacing: -0.2 }}>Table chat</span>
+                <motion.button whileTap={tap} onClick={() => setOpen(false)} aria-label="Close chat" style={{ background: "none", border: "none", color: "var(--f-muted)", fontSize: 22, lineHeight: 1, cursor: "pointer", padding: "2px 6px" }}>
+                  ×
+                </motion.button>
+              </div>
+              <div ref={listRef} style={{ flex: 1, overflowY: "auto", padding: "12px 14px", display: "flex", flexDirection: "column", gap: 8 }}>
+                {messages.length === 0 ? (
+                  <div style={{ margin: "auto", color: "var(--f-faint)", fontSize: 13, textAlign: "center" }}>No messages yet — say hi 👋</div>
+                ) : (
+                  messages.map((m) => <ChatBubble key={m.id} m={m} />)
+                )}
+              </div>
+              <div style={{ display: "flex", gap: 8, padding: "12px 14px calc(14px + env(safe-area-inset-bottom))", borderTop: "1px solid var(--f-surface-border)", flex: "none" }}>
+                <input
+                  value={text}
+                  onChange={(e) => setText(e.target.value)}
+                  onKeyDown={(e) => e.key === "Enter" && send()}
+                  placeholder="Message the table…"
+                  maxLength={280}
+                  style={{ flex: 1, minWidth: 0, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 12, color: "var(--f-ink)", padding: "11px 13px", fontSize: 14, outline: "none" }}
+                />
+                <motion.button whileTap={text.trim() ? tap : undefined} onClick={send} disabled={!text.trim()} aria-label="Send message" style={{ flex: "none", padding: "0 16px", borderRadius: 12, border: "none", background: "var(--f-primary)", color: "var(--f-primary-ink)", fontWeight: 700, fontSize: 14, cursor: text.trim() ? "pointer" : "default", opacity: text.trim() ? 1 : 0.5, boxShadow: "var(--f-primary-shadow)" }}>
+                  Send
+                </motion.button>
+              </div>
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
+    </>
   );
 }
 

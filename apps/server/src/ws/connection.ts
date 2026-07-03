@@ -150,6 +150,12 @@ export function registerGame(app: FastifyInstance, registry: TableRegistry, auth
           return broadcast(tableId);
         }
 
+        case "chat": {
+          const { tableId, userId } = requireTable();
+          registry.get(tableId)!.postChat(userId, conn.name ?? "Player", msg.text);
+          return broadcast(tableId);
+        }
+
         case "leave": {
           const { tableId, userId } = requireTable();
           registry.get(tableId)!.leave(userId);

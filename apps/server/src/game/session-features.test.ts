@@ -199,6 +199,39 @@ describe("session summary stats", () => {
   });
 });
 
+describe("table chat", () => {
+  it("appends messages and exposes them per-viewer with isYou", () => {
+    const t = seat2(new ManualClock());
+    t.postChat("u0", "Alice", "hey all");
+    t.postChat("u1", "Bob", "yo");
+    const a = t.viewFor("u0").chat;
+    expect(a.map((m) => m.text)).toEqual(["hey all", "yo"]);
+    expect(a[0]!.isYou).toBe(true); // u0 sent the first
+    expect(a[1]!.isYou).toBe(false);
+    // Same messages, opposite perspective for u1.
+    const b = t.viewFor("u1").chat;
+    expect(b[0]!.isYou).toBe(false);
+    expect(b[1]!.isYou).toBe(true);
+  });
+
+  it("trims blank messages and caps length", () => {
+    const t = seat2(new ManualClock());
+    t.postChat("u0", "Alice", "   "); // whitespace only → dropped
+    t.postChat("u0", "Alice", "x".repeat(400)); // capped at 280
+    const chat = t.viewFor("u0").chat;
+    expect(chat).toHaveLength(1);
+    expect(chat[0]!.text.length).toBe(280);
+  });
+
+  it("keeps only the most recent lines", () => {
+    const t = seat2(new ManualClock());
+    for (let i = 0; i < 80; i++) t.postChat("u0", "Alice", `m${i}`);
+    const chat = t.viewFor("u0").chat;
+    expect(chat.length).toBeLessThanOrEqual(60);
+    expect(chat[chat.length - 1]!.text).toBe("m79"); // newest retained
+  });
+});
+
 describe("closing a table cancels its pending timers (no resurrection)", () => {
   it("a queued auto-deal never fires (or re-persists) after the table is removed", async () => {
     const clock = new ManualClock();

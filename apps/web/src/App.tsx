@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { checkGate, gateLogin } from "./api";
-import { Dock, Home, HostControls, OvalTable, PrimaryBtn, SeatPicker, SessionSummary, Settings, Settle } from "./components";
+import { Dock, Home, HostControls, OvalTable, PrimaryBtn, SeatPicker, SessionSummary, Settings, Settle, TableChat } from "./components";
 import { connect, deleteTable, enterLobby, landing, setName } from "./socket";
 import { useStore } from "./store";
 import { itemV, screenV, staggerV, tap, toastV } from "./motion";
@@ -155,6 +155,8 @@ function AppShell({
           {content}
         </motion.div>
       </div>
+      {/* Table chat overlays the table (seated or watching) — not the lobby or a sub-screen. */}
+      {view && !inLobby && !subScreen && (seated || watching) && <TableChat view={view} desktop={desktop} />}
     </motion.div>
   );
 }

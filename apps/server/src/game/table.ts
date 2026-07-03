@@ -26,6 +26,9 @@ const BOT_MAX_DELAY_MS = 3400;
  *  one (when the host has auto-deal on) — long enough to read the result. */
 const AUTO_DEAL_DELAY_MS = 4000;
 
+/** How many recent chat lines a table keeps (and sends in each view). */
+const CHAT_MAX = 60;
+
 interface Seat {
   userId: string;
   name: string;
@@ -108,6 +111,10 @@ export class Table {
   private deadlineTs: number | null = null;
   private bankMs = new Map<string, number>(); // userId -> remaining time bank
   private onChange: () => void = () => {};
+
+  // --- table chat (ephemeral ring buffer; never persisted) ---
+  private chat: { id: number; userId: string; name: string; text: string; ts: number }[] = [];
+  private chatSeq = 0;
 
   // --- durability hooks (wired by the registry to a GameStore) ---
   private onPersist: () => void = () => {};
@@ -588,6 +595,23 @@ export class Table {
     return { players, transfers, balanced: st.balanced };
   }
 
+  // ---- table chat -----------------------------------------------------------
+  // An ephemeral ring buffer (last CHAT_MAX). Never persisted — chat is throwaway,
+  // and it rides the normal view broadcast, so a post is just another table change.
+
+  /** Append a chat line from any joined player (seated or watching). */
+  postChat(userId: string, name: string, text: string): void {
+    const clean = text.trim().slice(0, 280);
+    if (!clean) return;
+    this.chat.push({ id: this.chatSeq++, userId, name, text: clean, ts: this.clock.now() });
+    if (this.chat.length > CHAT_MAX) this.chat.splice(0, this.chat.length - CHAT_MAX);
+  }
+
+  /** Chat for a viewer — display name + text only, `isYou` computed for them. */
+  private chatViewFor(userId: string) {
+    return this.chat.map((m) => ({ id: m.id, name: m.name, text: m.text, ts: m.ts, isYou: m.userId === userId }));
+  }
+
   /**
    * The durable checkpoint: roster + seat stacks + ledger + hand number. It
    * never includes the live hand — those are voided on recovery — and only ever
@@ -772,6 +796,7 @@ export class Table {
           )
         : undefined,
       settlement: this.settleView(userId),
+      chat: this.chatViewFor(userId),
     };
   }
 }

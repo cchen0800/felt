@@ -63,6 +63,8 @@ export const ClientMsg = z.discriminatedUnion("t", [
     name: z.string().min(1).max(24),
   }),
   z.object({ t: z.literal("sit"), seatNo: z.number().int().min(0).max(8), buyIn: z.number().int().positive() }),
+  /** Post a message to the table's chat (any joined player, seated or watching). */
+  z.object({ t: z.literal("chat"), text: z.string().trim().min(1).max(280) }),
   z.object({ t: z.literal("topUp"), amount: z.number().int().positive().max(1_000_000) }),
   z.object({ t: z.literal("leave") }),
   z.object({ t: z.literal("startHand") }),
@@ -152,6 +154,17 @@ export const SettleView = z.object({
 });
 export type SettleView = z.infer<typeof SettleView>;
 
+/** One table-chat line. Carries the sender's display name only (no userId — same
+ *  privacy rule as SettlePlayer); `isYou` is computed per-viewer server-side. */
+export const ChatMessage = z.object({
+  id: z.number(),
+  name: z.string(),
+  text: z.string(),
+  ts: z.number(),
+  isYou: z.boolean(),
+});
+export type ChatMessage = z.infer<typeof ChatMessage>;
+
 export const TableView = z.object({
   tableId: z.string(),
   name: z.string(),
@@ -191,6 +204,8 @@ export const TableView = z.object({
   payouts: z.record(z.string(), z.number()).optional(),
   /** Live settle-up: who's up/down and the minimized "who owes whom". */
   settlement: SettleView,
+  /** Recent table chat (oldest→newest), capped server-side. Ephemeral — not persisted. */
+  chat: z.array(ChatMessage),
 });
 export type TableView = z.infer<typeof TableView>;
 
