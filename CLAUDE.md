@@ -34,9 +34,9 @@ WebSockets ride the same HTTP ingress; app-level ping/pong every 15s stays under
 ~100s idle timeout. Ship with `/ship`.
 
 ## Status
-**Live on the Mini** at `felt.leveragedxlabs.com` (behind a Caddy password gate), on **Postgres**
+**Live on the Mini** at `kig.leveragedxlabs.com` (Google-OAuth gated), on **Postgres**
 persistence (DATABASE_URL in the Mini-only `kig.env`, NOT the repo `.env` which is stale). Full
-engine + table + ledger + timers + magic-link auth + boot recovery are built and tested. Run by
+engine + table + ledger + timers + Google-OAuth auth + boot recovery are built and tested. Run by
 LaunchAgent `com.chris.kig` on :18091; the server also serves the built PWA.
 
 **Redeploy:** rebuild `@kig/web` first if the web changed, then rsync `~/felt` →
@@ -53,10 +53,10 @@ pulls a darwin-arm64 binary).
 `felt_session` cookie). `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`/`SESSION_SECRET`/`PUBLIC_ORIGIN` live
 in `kig.env`; the client id/secret are **shared with the oauth2-proxy gate** (same Google Web client,
 project "Endorsed CRM", secret sourced from `/Users/chris/hosting/oauth2-proxy/oauth2-proxy.cfg`).
-⚠ The live host is **`felt.leveragedxlabs.com`** (kig. isn't a Cloudflare hostname yet), so
-`PUBLIC_ORIGIN=https://felt.leveragedxlabs.com` and the OAuth **redirect URI must be
-`https://felt.leveragedxlabs.com/auth/google/callback`** (add it to the Google client; kig.'s is
-pre-registered for the eventual cutover). `PUBLIC_ORIGIN` is also the sole allowed WebSocket Origin.
+The live host is **`kig.leveragedxlabs.com`** (cut over from the interim `felt.` hostname), so
+`PUBLIC_ORIGIN=https://kig.leveragedxlabs.com` (in `kig.env`) and the OAuth **redirect URI is
+`https://kig.leveragedxlabs.com/auth/google/callback`** (registered on the Google client).
+`PUBLIC_ORIGIN` is also the sole allowed WebSocket Origin.
 Identity is server-authoritative: the client sends no `userId`; `conn.userId` is bound from the
 session at connect, the `/ws` upgrade enforces an exact `Origin` match, and host-only actions are now
 spoof-proof. Users pick a **unique username** and set a **profile picture** (defaults to their Google
