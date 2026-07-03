@@ -1,5 +1,6 @@
 import type { BotStyle, ClientMsg, CreateTable, GameAction, ServerMsg, TableView } from "@kig/protocol";
 import { useStore } from "./store";
+import { deriveScript, type Step } from "./choreograph";
 
 let ws: WebSocket | null = null;
 let started = false;
@@ -7,50 +8,63 @@ let started = false;
 let target: { kind: "lobby" } | { kind: "table"; tableId: string } | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 
-// --- street pacing --------------------------------------------------------
-// The client is snapshot-only: every server view is normally written straight
-// to the store. Without a beat, a completed betting round and the next
-// community card can paint on back-to-back frames, so a human never registers
-// what happened. When the board grows within the same hand (flop→turn→river),
-// we hold the just-finished state on screen for a short beat before revealing
-// the new card, so the deal reads. Non-street updates apply immediately.
-const STREET_BEAT_MS = 1000;
-let pacedView: TableView | null = null; // newest view held during a beat
-let paceTimer: ReturnType<typeof setTimeout> | undefined;
+// --- choreography ---------------------------------------------------------
+// The client is snapshot-only: the server sends whole TableViews and every
+// component animates declaratively toward whatever is in the store. Writing
+// each snapshot straight through makes a whole betting round, a run-out, and a
+// showdown all land on one frame. Instead we diff consecutive views into a
+// short staircase of intermediate views (see choreograph.ts) and play them on a
+// timeline, so the table reads move-by-move. `lastReal` is the last genuine
+// server view (what we diff against); intermediates never become `lastReal`.
+let lastReal: TableView | null = null;
+let scriptTimer: ReturnType<typeof setTimeout> | undefined;
+let pending: TableView | null = null; // newest server view held while a script plays
+let playing = false;
 
 function clearPacing() {
-  clearTimeout(paceTimer);
-  paceTimer = undefined;
-  pacedView = null;
+  clearTimeout(scriptTimer);
+  scriptTimer = undefined;
+  pending = null;
+  playing = false;
+  lastReal = null;
 }
 
 function showTable(view: TableView) {
   useStore.setState({ view, mode: "table", tableId: view.tableId, error: null });
 }
 
+/** Play a derived script frame-by-frame, then flush any view that arrived mid-play. */
+function play(steps: Step[], finalReal: TableView) {
+  playing = true;
+  let i = 0;
+  const tick = () => {
+    if (i >= steps.length) {
+      lastReal = finalReal;
+      playing = false;
+      if (pending) {
+        const p = pending;
+        pending = null;
+        applyTableView(p);
+      }
+      return;
+    }
+    const step = steps[i++]!;
+    scriptTimer = setTimeout(() => {
+      showTable(step.view);
+      tick();
+    }, step.delayBefore);
+  };
+  tick();
+}
+
 function applyTableView(view: TableView) {
-  // Mid-beat: just keep the newest view; the running timer flushes it. This
-  // coalesces any updates that arrive during the hold into one render.
-  if (paceTimer !== undefined) {
-    pacedView = view;
+  // Mid-script: keep only the newest server view; it's flushed when the script
+  // finishes (coalescing anything that piled up during a long run-out).
+  if (playing) {
+    pending = view;
     return;
   }
-  const prev = useStore.getState().view;
-  const streetAdvanced =
-    prev !== null &&
-    prev.tableId === view.tableId &&
-    prev.handNo === view.handNo &&
-    view.board.length > prev.board.length;
-  if (!streetAdvanced) {
-    showTable(view);
-    return;
-  }
-  pacedView = view;
-  paceTimer = setTimeout(() => {
-    const v = pacedView;
-    clearPacing();
-    if (v) showTable(v);
-  }, STREET_BEAT_MS);
+  play(deriveScript(lastReal, view), view);
 }
 
 function resubscribe() {

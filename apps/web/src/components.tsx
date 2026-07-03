@@ -4,7 +4,7 @@ import { BOT_STYLE_META, type BotStyle, type LobbyTableView, type SeatView, type
 import { act, addBot, createTable, deleteTable, joinTable, lastHand, leave, removeBot, sendChat, setAutoDeal, setPaused, sit, startHand, topUp } from "./socket";
 import { claimUsername, logout, uploadAvatar } from "./api";
 import { useStore } from "./store";
-import { betTrayRowV, betTrayV, dockV, ease, itemV, quick, snappy, soft, staggerV, tap } from "./motion";
+import { betTrayRowV, betTrayV, dockV, ease, itemV, quick, smooth, snappy, soft, staggerV, tap } from "./motion";
 import { THEMES, type ThemeId } from "./themes";
 
 const SUIT: Record<string, string> = { c: "♣", d: "♦", h: "♥", s: "♠" };
@@ -259,11 +259,43 @@ export function TurnTimer({ deadlineTs, serverNow, size = 30 }: { deadlineTs: nu
 // ---------------- seat pods ----------------
 
 /** Small marker for the table owner, shown on their seat + nameplate. */
-function HostBadge() {
+function HostBadge({ big = false }: { big?: boolean }) {
   return (
-    <span title="Table owner" style={{ fontSize: 7.5, fontWeight: 800, letterSpacing: 0.5, color: "var(--f-accent)", border: "1px solid var(--f-accent)", borderRadius: 4, padding: "0 3px", flex: "none", lineHeight: 1.6 }}>
+    <span title="Table owner" style={{ fontSize: big ? 10.5 : 7.5, fontWeight: 800, letterSpacing: big ? 0.7 : 0.5, color: "var(--f-accent)", border: "1px solid var(--f-accent)", borderRadius: big ? 6 : 4, padding: big ? "2px 7px" : "0 3px", flex: "none", lineHeight: 1.6 }}>
       HOST
     </span>
+  );
+}
+
+/** What a seat just did this betting round (RAISE / CALL / CHECK / FOLD / ALL IN),
+ *  popped over the seat so every move reads at a glance — the choreography shows
+ *  it on the "action landed" beat before the spotlight moves on. */
+const ACTION_LABEL: Record<string, string> = { fold: "Fold", check: "Check", call: "Call", bet: "Bet", raise: "Raise", allin: "All In" };
+function ActionBadge({ action, desktop = false }: { action: SeatView["lastAction"]; desktop?: boolean }) {
+  if (!action) return null;
+  const aggressive = action.kind === "bet" || action.kind === "raise" || action.kind === "allin";
+  return (
+    <motion.span
+      initial={{ opacity: 0, y: -4, scale: aggressive ? 0.85 : 0.94 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      // Aggressive moves pop (snappy); quiet moves (check/call/fold) fade in smoothly.
+      transition={aggressive ? snappy : smooth}
+      style={{
+        fontSize: desktop ? 10 : 8.5,
+        fontWeight: 800,
+        letterSpacing: 0.6,
+        textTransform: "uppercase",
+        borderRadius: 99,
+        padding: desktop ? "3px 10px" : "2px 8px",
+        whiteSpace: "nowrap",
+        background: aggressive ? "var(--f-accent)" : "var(--f-elevated)",
+        color: aggressive ? "var(--f-accent-ink)" : action.kind === "fold" ? "var(--f-muted)" : "var(--f-ink)",
+        border: aggressive ? "none" : "1px solid var(--f-surface-border)",
+        boxShadow: "0 4px 12px rgba(0,0,0,.4)",
+      }}
+    >
+      {ACTION_LABEL[action.kind]}
+    </motion.span>
   );
 }
 
@@ -424,28 +456,39 @@ export function SeatPod({ s, deadlineTs, serverNow, won, dealIndex = 0, desktop 
   const cd = DIMS[cardSize];
   const pairW = cd.w * 2 + 3;
   return (
-    <motion.div layout initial={{ opacity: 0, scale: 0.8 }} animate={{ opacity: s.status === "folded" ? 0.36 : 1, scale: winner ? 1.06 : 1 }} transition={soft} style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 5, width: Math.max(66, pairW), filter: winner ? "drop-shadow(0 0 9px var(--f-accent))" : undefined }}>
+    <motion.div layout initial={{ opacity: 0, scale: 0.8 }} animate={{ opacity: s.status === "folded" ? 0.36 : 1, scale: winner ? 1.06 : 1 }} transition={soft} style={{ position: "relative", display: "flex", flexDirection: "column", alignItems: "center", gap: 5, width: Math.max(66, pairW), filter: winner ? "drop-shadow(0 0 9px var(--f-accent))" : undefined }}>
+      {s.lastAction && !winner && (
+        <div style={{ position: "absolute", top: -14, left: "50%", transform: "translateX(-50%)", zIndex: 6 }}>
+          <ActionBadge action={s.lastAction} desktop={desktop} />
+        </div>
+      )}
       <div style={{ position: "relative", display: "flex", gap: 3 }}>
         {acting && deadlineTs != null && serverNow != null && (
           <div style={{ position: "absolute", right: -13, top: -13, zIndex: 3 }}>
             <TurnTimer deadlineTs={deadlineTs} serverNow={serverNow} size={28} />
           </div>
         )}
-        {s.hasCards ? (
-          s.holeCards ? (
-            <>
-              <PlayingCard card={s.holeCards[0]} size={cardSize} delay={base} />
-              <PlayingCard card={s.holeCards[1]} size={cardSize} delay={base + CARD_GAP} />
-            </>
-          ) : (
-            <>
-              <PlayingCard card="back" size={cardSize} delay={base} />
-              <PlayingCard card="back" size={cardSize} delay={base + CARD_GAP} />
-            </>
-          )
-        ) : (
-          <div style={{ width: pairW, height: cd.h }} />
-        )}
+        {/* Fixed-size slot so the pod never reflows; on a fold the cards MUCK —
+            slide down into the felt, shrink and fade — via the exit animation. */}
+        <div style={{ position: "relative", width: pairW, height: cd.h }}>
+          <AnimatePresence>
+            {s.hasCards && (
+              <motion.div key="cards" exit={{ opacity: 0, y: 26, scale: 0.55, rotateZ: 7, transition: { duration: 0.55, ease } }} style={{ position: "absolute", inset: 0, display: "flex", gap: 3 }}>
+                {s.holeCards ? (
+                  <>
+                    <PlayingCard card={s.holeCards[0]} size={cardSize} delay={base} />
+                    <PlayingCard card={s.holeCards[1]} size={cardSize} delay={base + CARD_GAP} />
+                  </>
+                ) : (
+                  <>
+                    <PlayingCard card="back" size={cardSize} delay={base} />
+                    <PlayingCard card="back" size={cardSize} delay={base + CARD_GAP} />
+                  </>
+                )}
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
         {s.isButton && (
           <motion.span initial={{ scale: 0 }} animate={{ scale: 1 }} transition={snappy} style={{ position: "absolute", right: -7, bottom: -6, width: 17, height: 17, borderRadius: 99, background: "var(--f-chip)", color: "var(--f-chip-ink)", fontSize: 9, fontWeight: 700, display: "flex", alignItems: "center", justifyContent: "center" }}>
             D
@@ -524,8 +567,8 @@ function arcFrac(i: number, k: number, desktop: boolean): { fx: number; fy: numb
   const cy = desktop ? 0.5 : 0.45;
   // Mobile: keep the arc narrow enough that the far-left/right seats (and their
   // cards + stack pills) stay fully on a ~380–500px viewport.
-  const rx = desktop ? 0.42 : 0.4;
-  const ry = desktop ? 0.44 : 0.39;
+  const rx = desktop ? 0.378 : 0.36;
+  const ry = desktop ? 0.396 : 0.351;
   const a = ((130 + ((i + 1) / (k + 1)) * 280) * Math.PI) / 180;
   return { fx: cx + rx * Math.cos(a), fy: cy + ry * Math.sin(a) };
 }
@@ -538,8 +581,8 @@ function arcPos(i: number, k: number, desktop: boolean): React.CSSProperties {
 
 function Felt({ desktop }: { desktop: boolean }) {
   const inset: React.CSSProperties = desktop
-    ? { top: "9%", left: "12%", right: "12%", bottom: "9%" }
-    : { top: "-7%", left: "-7%", right: "-7%", bottom: "-6%" };
+    ? { top: "13%", left: "16%", right: "16%", bottom: "13%" }
+    : { top: "-1.5%", left: "-1.5%", right: "-1.5%", bottom: "-0.5%" };
   const radius = desktop ? 9999 : "50%"; // stadium/racetrack on desktop, ellipse on mobile
   return (
     <div style={{ position: "absolute", ...inset, borderRadius: radius, background: "var(--f-felt-bg)", border: desktop ? "2px solid var(--f-felt-border)" : "1px solid var(--f-felt-border)", boxShadow: desktop ? "inset 0 14px 70px rgba(0,0,0,.32), 0 30px 70px -24px rgba(0,0,0,.4)" : "inset 0 10px 46px rgba(0,0,0,.34)", zIndex: 0, pointerEvents: "none" }}>
@@ -625,42 +668,55 @@ export function OvalTable({ view, desktop = false }: { view: TableView; desktop?
 
         {hero && (
           <motion.div animate={{ opacity: betTray ? 0 : 1 }} transition={quick} style={{ position: "absolute", bottom: desktop ? "3%" : 4, left: "50%", transform: "translateX(-50%)", display: "flex", flexDirection: "column", alignItems: "center", gap: 10, pointerEvents: betTray ? "none" : "auto", zIndex: 4 }}>
-            <div style={{ display: "flex", gap: 10 }}>
-              <PlayingCard card={hero.holeCards?.[0] ?? (hero.hasCards ? "back" : null)} size="lg" tilt={-4} delay={0} />
-              <PlayingCard card={hero.holeCards?.[1] ?? (hero.hasCards ? "back" : null)} size="lg" tilt={4} delay={CARD_GAP} />
-            </div>
+            <AnimatePresence>
+              {hero.hasCards && (
+                <motion.div key="hc" exit={{ opacity: 0, y: 30, scale: 0.6, rotateZ: 6, transition: { duration: 0.55, ease } }} style={{ display: "flex", gap: 10 }}>
+                  <PlayingCard card={hero.holeCards?.[0] ?? "back"} size="lg" tilt={-4} delay={0} />
+                  <PlayingCard card={hero.holeCards?.[1] ?? "back"} size="lg" tilt={4} delay={CARD_GAP} />
+                </motion.div>
+              )}
+            </AnimatePresence>
             {hero.handRank && (
               <div style={{ fontSize: 10, fontWeight: 800, letterSpacing: 0.5, textTransform: "uppercase", color: heroWon > 0 ? "var(--f-accent)" : "var(--f-muted)" }}>
                 {hero.handRank}
               </div>
             )}
-            <motion.div
-              layout
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 10,
-                background: hero.isToAct ? "var(--f-acting-bg)" : "var(--f-surface)",
-                border: hero.isToAct ? "var(--f-acting-border)" : "1px solid var(--f-surface-border)",
-                borderRadius: 99,
-                padding: "6px 15px",
-                animation: hero.isToAct ? "fPulse 2s ease-in-out infinite" : undefined,
-                boxShadow: heroWon > 0 ? "0 0 16px -2px var(--f-accent)" : undefined,
-              }}
-            >
-              {hero.isToAct && view.deadlineTs != null && (
-                <TurnTimer deadlineTs={view.deadlineTs} serverNow={view.serverNow} size={28} />
+            {hero.lastAction && heroWon <= 0 && <ActionBadge action={hero.lastAction} desktop={desktop} />}
+            {/* Avatar broken out into its own bigger, ringed circle that sits on the
+                pill's left edge — the player's face is the anchor of their seat. */}
+            <div style={{ display: "flex", alignItems: "center" }}>
+              {!hero.isBot && (
+                <div style={{ position: "relative", zIndex: 1, marginRight: -18, borderRadius: 99, padding: 3, background: "var(--f-elevated)", boxShadow: "0 6px 18px rgba(0,0,0,.5), 0 0 0 2px var(--f-accent)" }}>
+                  <Avatar name={hero.name} url={hero.avatarUrl} size={56} />
+                </div>
               )}
-              {hero.isHost && <HostBadge />}
-              {!hero.isBot && <Avatar name={hero.name} url={hero.avatarUrl} size={20} />}
-              <span style={{ fontSize: 12, fontWeight: 600 }}>{hero.name}</span>
-              {/* Stack, captioned to match the opponent pods — so "$196" reads as chips-in-hand. */}
-              <div style={{ display: "flex", flexDirection: "column", alignItems: "center", lineHeight: 1.05 }}>
-                <AnimatedNumber value={hero.stack} format={usd} style={{ fontSize: 13, fontWeight: 700, color: hero.isToAct ? "var(--f-accent)" : "var(--f-muted)", fontFamily: "var(--f-num-font)" }} />
-                <span style={{ fontSize: 8, fontWeight: 800, letterSpacing: 0.8, color: "var(--f-muted)", textTransform: "uppercase" }}>Stack</span>
-              </div>
-              {heroWon > 0 && <span style={{ fontSize: 11, fontWeight: 800, letterSpacing: 0.3, textTransform: "uppercase", color: "var(--f-accent)", fontFamily: "var(--f-num-font)" }}>Won {usd(heroWon)}</span>}
-            </motion.div>
+              <motion.div
+                layout
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 12,
+                  background: hero.isToAct ? "var(--f-acting-bg)" : "var(--f-surface)",
+                  border: hero.isToAct ? "2px solid var(--f-accent)" : "2px solid var(--f-surface-border)",
+                  borderRadius: 99,
+                  padding: hero.isBot ? "10px 22px" : "10px 22px 10px 30px",
+                  animation: hero.isToAct ? "fPulse 2s ease-in-out infinite" : undefined,
+                  boxShadow: heroWon > 0 ? "0 0 22px -2px var(--f-accent)" : "var(--f-glow-soft)",
+                }}
+              >
+                {hero.isToAct && view.deadlineTs != null && (
+                  <TurnTimer deadlineTs={view.deadlineTs} serverNow={view.serverNow} size={40} />
+                )}
+                {hero.isHost && <HostBadge big />}
+                <span style={{ fontSize: 17, fontWeight: 700 }}>{hero.name}</span>
+                {/* Stack, captioned to match the opponent pods — so "$196" reads as chips-in-hand. */}
+                <div style={{ display: "flex", flexDirection: "column", alignItems: "center", lineHeight: 1.05 }}>
+                  <AnimatedNumber value={hero.stack} format={usd} style={{ fontSize: 19, fontWeight: 800, color: hero.isToAct ? "var(--f-accent)" : "var(--f-ink)", fontFamily: "var(--f-num-font)" }} />
+                  <span style={{ fontSize: 10, fontWeight: 800, letterSpacing: 1, color: "var(--f-muted)", textTransform: "uppercase" }}>Stack</span>
+                </div>
+                {heroWon > 0 && <span style={{ fontSize: 14, fontWeight: 800, letterSpacing: 0.3, textTransform: "uppercase", color: "var(--f-accent)", fontFamily: "var(--f-num-font)" }}>Won {usd(heroWon)}</span>}
+              </motion.div>
+            </div>
           </motion.div>
         )}
       </div>
