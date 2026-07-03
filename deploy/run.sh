@@ -20,12 +20,38 @@ export SERVER_ORIGIN="https://kig.leveragedxlabs.com"
 # is the source of truth and, being exported first, wins over any dotenv load).
 [ -f /Users/chris/apps/kig/kig.env ] && source /Users/chris/apps/kig/kig.env
 
+# Run "$@", killing its whole process group if it runs longer than N seconds.
+# macOS has no `timeout`, and a LaunchAgent has no job control, so we use perl:
+# the child starts its own process group (setpgrp) and the alarm handler signals
+# the group so all descendants (pnpm → drizzle-kit → node) die. Returns the
+# command's exit code, or 124 on timeout.
+run_with_timeout() {
+  local secs=$1; shift
+  perl -e '
+    my $t = shift @ARGV;
+    my $pid = fork();
+    die "fork failed" unless defined $pid;
+    if ($pid == 0) { setpgrp(0,0); exec @ARGV or exit 127; }
+    $SIG{ALRM} = sub { kill("TERM", -$pid); sleep 2; kill("KILL", -$pid); exit 124; };
+    alarm $t;
+    waitpid($pid, 0);
+    exit($? >> 8);
+  ' "$secs" "$@"
+}
+
 # Apply any pending DB migrations before starting. A rsync+kickstart deploy does
 # NOT run migrations on its own, so doing it here keeps a schema change from ever
 # shipping ahead of its migration (which once left the server unable to load its
 # tables). No-op when nothing is pending; skipped entirely without Postgres.
+#
+# Bounded to 45s: if the DB is unreachable/wedged (e.g. Docker Desktop hung),
+# drizzle-kit would otherwise hang FOREVER and the server would never boot. On a
+# timeout/failure we log and start anyway — /healthz and the app shell don't need
+# the DB, so the service degrades instead of vanishing (a no-schema-change deploy
+# is unaffected; a genuinely pending migration just retries on the next boot).
 if [ -n "$DATABASE_URL" ]; then
-  /opt/homebrew/bin/pnpm --filter @kig/server db:migrate || echo "kig: db:migrate failed — starting anyway"
+  run_with_timeout 45 /opt/homebrew/bin/pnpm --filter @kig/server db:migrate \
+    || echo "kig: db:migrate failed or timed out — starting anyway"
 fi
 
 exec /opt/homebrew/bin/pnpm --filter @kig/server start
