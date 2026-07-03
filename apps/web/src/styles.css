@@ -115,3 +115,28 @@ button {
     opacity: 1;
   }
 }
+/* Pot collection: a ring pulses out from the pot as the swept chips land, and a
+   "+$N" label floats up. Both one-shot (forwards), replayed by React remount. */
+@keyframes fRipple {
+  from {
+    transform: translate(-50%, -50%) scale(0.5);
+    opacity: 0.5;
+  }
+  to {
+    transform: translate(-50%, -50%) scale(2.5);
+    opacity: 0;
+  }
+}
+@keyframes fFloatUp {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 8px);
+  }
+  28% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -42px);
+  }
+}
