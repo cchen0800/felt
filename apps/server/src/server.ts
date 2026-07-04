@@ -56,7 +56,9 @@ async function start() {
   await app.register(cookie);
   await app.register(rateLimit, { global: false, max: 60, timeWindow: "1 minute" });
   await app.register(multipart, { limits: { fileSize: MAX_AVATAR_INPUT_BYTES, files: 1, fields: 4 } });
-  await app.register(websocket);
+  // Cap WS frames well above any legitimate message (a chat line is ≤280 chars;
+  // ws's default is 100 MiB — a free memory/CPU lever for any authed client).
+  await app.register(websocket, { options: { maxPayload: 16 * 1024 } });
 
   // Boot recovery: rebuild tables from Postgres (roster/stacks/ledger/hand no.);
   // unfinished hands are voided. Never fatal — start empty if recovery fails.

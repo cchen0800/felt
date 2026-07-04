@@ -533,7 +533,7 @@ export class Table {
     if (!style) return; // seat is no longer a bot — nothing to do
     const la = legalActions(this.hand);
     if (!la) return;
-    this.hand = applyAction(this.hand, decideBotAction(style, la, cryptoRandomInt));
+    this.hand = applyAction(this.hand, decideBotAction(style, la, cryptoRandomInt, BigInt(this.config.bigBlind)));
     this.afterEngineStep();
     this.arm();
     this.onChange();

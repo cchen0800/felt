@@ -102,6 +102,14 @@ export function registerGoogleAuthRoutes(app: FastifyInstance, auth: AuthService
       return reply.code(400).send("google sign-in failed");
     }
 
+    // Optional invite gate: with ALLOWED_GOOGLE_EMAILS set, any other Google
+    // account is turned away BEFORE an account is created — otherwise anyone who
+    // finds the URL can sign up, see every table, and sit in a real-money game.
+    if (env.ALLOWED_GOOGLE_EMAILS.length && !env.ALLOWED_GOOGLE_EMAILS.includes(profile.email.trim().toLowerCase())) {
+      req.log.warn({ email: profile.email }, "google sign-in rejected: not on the allowlist");
+      return reply.code(403).send("this game is invite-only — ask the host to add your email");
+    }
+
     let sessionToken: string;
     let userId: string;
     try {

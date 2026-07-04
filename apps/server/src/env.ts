@@ -20,6 +20,12 @@ export const env = {
   GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET ?? "",
   // HMAC key for signing the short-lived OAuth state cookie (openssl rand -hex 32).
   SESSION_SECRET: process.env.SESSION_SECRET ?? "",
+  // Optional invite gate: comma-separated emails allowed to sign in with Google.
+  // Empty/unset = open signup (any Google account). Checked case-insensitively.
+  ALLOWED_GOOGLE_EMAILS: (process.env.ALLOWED_GOOGLE_EMAILS ?? "")
+    .split(",")
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean),
 };
 
 /**

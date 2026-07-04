@@ -16,10 +16,17 @@ const chance = (rnd: RandomInt, p: number): boolean => rnd(10_000) < Math.floor(
 const pick = <T>(rnd: RandomInt, arr: T[]): T => arr[rnd(arr.length)]!;
 
 /** A raise size in [minRaiseTo, maxRaiseTo] (bigint); `shove` forces the all-in ceiling. */
-function raiseTo(la: LegalActions, rnd: RandomInt, shove: boolean): Action {
+function raiseTo(la: LegalActions, rnd: RandomInt, shove: boolean, bigBlind: bigint): Action {
   if (shove) return { kind: "raise", to: la.maxRaiseTo };
   const span = la.maxRaiseTo - la.minRaiseTo;
-  const to = span > 0n ? la.minRaiseTo + BigInt(rnd(Number(span) + 1)) : la.minRaiseTo;
+  let to = span > 0n ? la.minRaiseTo + BigInt(rnd(Number(span) + 1)) : la.minRaiseTo;
+  // Humans bet round numbers. A raw draw lands on amounts like $53.31 (chips are
+  // cents), which reads as noise at the table — snap to a big-blind multiple,
+  // clamped back inside the legal window so the snap can never go illegal.
+  if (bigBlind > 0n) {
+    const snapped = ((to + bigBlind / 2n) / bigBlind) * bigBlind;
+    to = snapped < la.minRaiseTo ? la.minRaiseTo : snapped > la.maxRaiseTo ? la.maxRaiseTo : snapped;
+  }
   return { kind: "raise", to };
 }
 
@@ -30,7 +37,7 @@ function raiseTo(la: LegalActions, rnd: RandomInt, shove: boolean): Action {
  *  - nit: checks when free, folds to nearly any bet (rarely flats a small one).
  *  - random: uniform over the legal action kinds (fuzzes everything in between).
  */
-export function decideBotAction(style: BotStyle, la: LegalActions, rnd: RandomInt): Action {
+export function decideBotAction(style: BotStyle, la: LegalActions, rnd: RandomInt, bigBlind: bigint = 0n): Action {
   switch (style) {
     case "station":
       if (la.canCheck) return { kind: "check" };
@@ -38,7 +45,7 @@ export function decideBotAction(style: BotStyle, la: LegalActions, rnd: RandomIn
       return { kind: "fold" };
 
     case "aggressive":
-      if (la.canRaise && chance(rnd, 0.8)) return raiseTo(la, rnd, chance(rnd, 0.45));
+      if (la.canRaise && chance(rnd, 0.8)) return raiseTo(la, rnd, chance(rnd, 0.45), bigBlind);
       if (la.canCall) return { kind: "call" };
       if (la.canCheck) return { kind: "check" };
       return { kind: "fold" };
@@ -56,7 +63,7 @@ export function decideBotAction(style: BotStyle, la: LegalActions, rnd: RandomIn
       if (la.canCall) kinds.push("call");
       if (la.canRaise) kinds.push("raise");
       const kind = pick(rnd, kinds);
-      if (kind === "raise") return raiseTo(la, rnd, chance(rnd, 0.3));
+      if (kind === "raise") return raiseTo(la, rnd, chance(rnd, 0.3), bigBlind);
       if (kind === "call") return { kind: "call" };
       if (kind === "check") return { kind: "check" };
       return { kind: "fold" };

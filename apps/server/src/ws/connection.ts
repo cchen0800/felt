@@ -98,7 +98,34 @@ export function registerGame(app: FastifyInstance, registry: TableRegistry, auth
     };
     send(socket, { t: "welcome", serverNow: Date.now() });
 
+    // Per-connection flood guard. Every message can trigger a full per-viewer
+    // re-serialization to every socket at the table (~15× amplification), and the
+    // HTTP rate limiter never sees WS frames. Normal play is a few messages a
+    // second at the very worst; a token bucket (burst 30, refill 15/s) never
+    // touches an honest client. Sustained flooding closes the socket.
+    let rateTokens = 30;
+    let rateLastRefill = Date.now();
+    let rateDropStreak = 0;
+    const allowMessage = (): boolean => {
+      const now = Date.now();
+      rateTokens = Math.min(30, rateTokens + ((now - rateLastRefill) / 1000) * 15);
+      rateLastRefill = now;
+      if (rateTokens >= 1) {
+        rateTokens -= 1;
+        rateDropStreak = 0;
+        return true;
+      }
+      rateDropStreak += 1;
+      if (rateDropStreak > 200) socket.close(1008, "rate limit");
+      return false;
+    };
+
     socket.on("message", async (raw: Buffer) => {
+      if (!allowMessage()) {
+        // One warning per streak — answering every flooded frame would be its own leak.
+        if (rateDropStreak === 1) send(socket, { t: "error", code: "RATE", msg: "slow down" });
+        return;
+      }
       let msg: TClientMsg;
       try {
         msg = ClientMsg.parse(JSON.parse(raw.toString()));

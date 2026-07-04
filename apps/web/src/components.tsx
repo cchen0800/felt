@@ -332,7 +332,10 @@ function ActionBadge({ action, desktop = false }: { action: SeatView["lastAction
         boxShadow: "0 4px 12px rgba(0,0,0,.4)",
       }}
     >
+      {/* Aggressive moves carry their size — "RAISE" alone makes everyone re-scan
+          the felt for the chip pill to price the call. */}
       {ACTION_LABEL[action.kind]}
+      {aggressive && action.amount > 0 ? ` ${usd(action.amount)}` : ""}
     </motion.span>
   );
 }
@@ -612,21 +615,28 @@ export function SeatPod({ s, deadlineTs, serverNow, won, dealIndex = 0, desktop 
         </span>
       </div>
       {/* Stack — captioned so the seat's main number is unmistakably "chips they have",
-          not the pot / their bet / their winnings (all bare $-figures otherwise). */}
+          not the pot / their bet / their winnings (all bare $-figures otherwise). A
+          busted seat says so — "$0" alone looks like a glitch, and the host needs
+          the cue to top the player up or clear the seat. */}
       <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 1 }}>
-        <div
-          style={{
-            fontSize: 11,
-            fontFamily: "var(--f-num-font)",
-            color: acting ? "var(--f-accent)" : "var(--f-ink)",
-            border: acting ? "1px solid var(--f-accent)" : "1px solid var(--f-surface-border)",
-            borderRadius: 99,
-            padding: "1px 9px",
-            animation: acting ? "fPulse 1.6s ease-in-out infinite" : undefined,
-          }}
-        >
-          <AnimatedNumber value={shownStack} format={usd} />
-        </div>
+        {s.status === "idle" && shownStack <= 0 ? (
+          // "idle" = seated but not dealt in — never a live all-in (that's "allin").
+          <div style={{ fontSize: 9, fontWeight: 800, letterSpacing: 0.6, color: "#e2726b", border: "1px solid #e2726b", borderRadius: 99, padding: "2px 9px" }}>BUSTED</div>
+        ) : (
+          <div
+            style={{
+              fontSize: 11,
+              fontFamily: "var(--f-num-font)",
+              color: acting ? "var(--f-accent)" : "var(--f-ink)",
+              border: acting ? "1px solid var(--f-accent)" : "1px solid var(--f-surface-border)",
+              borderRadius: 99,
+              padding: "1px 9px",
+              animation: acting ? "fPulse 1.6s ease-in-out infinite" : undefined,
+            }}
+          >
+            <AnimatedNumber value={shownStack} format={usd} />
+          </div>
+        )}
         <span style={{ fontSize: 8, fontWeight: 800, letterSpacing: 0.8, color: "var(--f-muted)", textTransform: "uppercase" }}>Stack</span>
       </div>
       {/* The seat's live bet now sits on the felt as a chip (see FeltCenter);
