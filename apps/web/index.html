@@ -3,7 +3,14 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#000000" />
+    <!-- Default (neon) theme tint; applyTheme() updates this live per selected theme. -->
+    <meta name="theme-color" content="#0d1a22" />
+    <!-- Installed to the Home Screen, run true full-bleed: no Safari toolbar, and the
+         status bar goes translucent so the felt fills under it (safe-area padding in
+         the header keeps content clear of the notch). -->
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Kig" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <title>Kig</title>
   </head>

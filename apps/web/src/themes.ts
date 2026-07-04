@@ -8,6 +8,10 @@ export type ThemeId = "neon" | "luxe" | "clean";
 export interface ThemeMeta {
   label: string;
   sub: string;
+  /** Solid color for the iOS/Android browser chrome (status bar + address bar) so
+   *  it blends into the table's top edge instead of showing a black band. Matches
+   *  the page background at the very top of the viewport. */
+  themeColor: string;
   vars: Record<string, string>;
 }
 
@@ -15,6 +19,7 @@ export const THEMES: Record<ThemeId, ThemeMeta> = {
   neon: {
     label: "Midnight Neon",
     sub: "Glassy dark · cyan glow",
+    themeColor: "#0d1a22",
     vars: {
       "--f-bg": "radial-gradient(130% 80% at 50% 0%,#0d1a22 0%,#080b10 46%,#05060a 100%)",
       "--f-blob": "radial-gradient(circle,rgba(34,211,238,.20),transparent 70%)",
@@ -46,6 +51,7 @@ export const THEMES: Record<ThemeId, ThemeMeta> = {
   luxe: {
     label: "Luxe Felt",
     sub: "Emerald · real gold",
+    themeColor: "#0a2b1f",
     vars: {
       "--f-bg": "radial-gradient(120% 85% at 50% 32%,#15543f 0%,#0d3a2b 46%,#061a12 100%)",
       "--f-blob": "radial-gradient(circle,rgba(212,175,55,.14),transparent 70%)",
@@ -77,6 +83,7 @@ export const THEMES: Record<ThemeId, ThemeMeta> = {
   clean: {
     label: "Clean Light",
     sub: "Airy minimal · indigo",
+    themeColor: "#f3f3f0",
     vars: {
       "--f-bg": "#f3f3f0",
       "--f-blob": "radial-gradient(circle,rgba(79,70,229,.05),transparent 70%)",
@@ -120,6 +127,10 @@ export function applyTheme(id: ThemeId): void {
   const root = document.documentElement;
   for (const [k, v] of Object.entries(t.vars)) root.style.setProperty(k, v);
   root.dataset.theme = id;
+  // Tint the browser chrome (status bar / address bar) to match the table so it
+  // reads as full-bleed with no black bands top and bottom.
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", t.themeColor);
 }
 
 export function setTheme(id: ThemeId): void {

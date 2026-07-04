@@ -20,8 +20,11 @@ export default defineConfig({
         name: "Kig",
         short_name: "Kig",
         description: "Private No-Limit Hold'em with friends",
-        theme_color: "#000000",
-        background_color: "#000000",
+        // Match the default (neon) theme so the installed-PWA splash + OS chrome
+        // blend into the table instead of flashing a black frame. The live meta
+        // theme-color is updated per selected theme in applyTheme().
+        theme_color: "#0d1a22",
+        background_color: "#0d1a22",
         display: "standalone",
         orientation: "portrait",
         icons: [

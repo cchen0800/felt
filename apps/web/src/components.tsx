@@ -271,22 +271,22 @@ function ActionBadge({ action, desktop = false }: { action: SeatView["lastAction
  *  and the pot, and the gap to the opponent's chip *is* the amount to call. An
  *  all-in bet gets an accent ring so the do-or-die state still reads at a glance. */
 function BetChip({ amount, desktop = false, allin = false }: { amount: number; desktop?: boolean; allin?: boolean }) {
-  const disc = desktop ? 10 : 8;
+  const disc = desktop ? 8 : 7;
   return (
     <div
       style={{
         display: "flex",
         alignItems: "center",
-        gap: desktop ? 7 : 5,
-        padding: desktop ? "5px 13px 5px 7px" : "3px 11px 3px 6px",
+        gap: desktop ? 5 : 4,
+        padding: desktop ? "3px 10px 3px 6px" : "2px 8px 2px 5px",
         borderRadius: 99,
         background: "var(--f-chip)",
-        boxShadow: `0 4px 12px rgba(0,0,0,.45), inset 0 0 0 1px rgba(255,255,255,.35)${allin ? ", 0 0 0 1.6px var(--f-accent)" : ""}`,
+        boxShadow: `0 3px 9px rgba(0,0,0,.45), inset 0 0 0 1px rgba(255,255,255,.35)${allin ? ", 0 0 0 1.6px var(--f-accent)" : ""}`,
         whiteSpace: "nowrap",
       }}
     >
       <span style={{ width: disc, height: disc, borderRadius: 99, background: "radial-gradient(circle at 40% 34%,rgba(255,255,255,.9),rgba(255,255,255,.5))", boxShadow: "inset 0 0 0 1px rgba(255,255,255,.55)", flex: "none" }} />
-      <span style={{ fontFamily: "var(--f-num-font)", fontSize: desktop ? 15 : 13, fontWeight: 700, color: "var(--f-chip-ink)" }}>{usd(amount)}</span>
+      <span style={{ fontFamily: "var(--f-num-font)", fontSize: desktop ? 12.5 : 11, fontWeight: 700, color: "var(--f-chip-ink)" }}>{usd(amount)}</span>
     </div>
   );
 }
@@ -305,25 +305,35 @@ type SeatAnchor = { seatNo: number; fx: number; fy: number };
  * All of this is derived from the server view: committed chips are `committedThisRound`,
  * and a collection is detected by `street` (or `phase`) advancing within the same hand.
  */
-function FeltCenter({ view, desktop, anchors, potFy, betT, size }: { view: TableView; desktop: boolean; anchors: SeatAnchor[]; potFy: number; betT: number; size: { w: number; h: number } }) {
+function FeltCenter({ view, desktop, anchors, potFy, size }: { view: TableView; desktop: boolean; anchors: SeatAnchor[]; potFy: number; size: { w: number; h: number } }) {
   const { w, h } = size;
   const anchorMap = new Map(anchors.map((a) => [a.seatNo, a] as const));
-  // Resting fraction of a seat's chip: betT of the way from the seat to the pot.
+  // Where a seat's committed chip rests: a FIXED distance out from the pod, along the
+  // line from that seat toward the pot. Every bet therefore sits "in front of" its
+  // owner at the same offset — consistent orientation, unambiguous ownership — and the
+  // fixed step clears the pod's own stack pill instead of landing on it (a proportional
+  // lerp put top-seat chips under their stack and side-seat chips out by the pot).
   const restFrac = (seatNo: number) => {
     const a = anchorMap.get(seatNo);
     if (!a) return { fx: 0.5, fy: potFy };
-    // Opponent pods are tall and reach down toward the pot, so their bet chip must
-    // sit closer to the pot to clear the stack pill; the hero pod is pinned to the
-    // very bottom with room, so its chip stays lower (short of the board). On mobile
-    // the pot pill is wide relative to the felt, so ease opponents' chips back off it
-    // (0.69 tucked a side-seat chip under the pill) — they read as "in front of you".
-    const isHero = seatNo === view.youSeat;
-    const t = isHero ? betT : desktop ? 0.69 : 0.56;
-    // Mobile: side seats sit at the pot's own height, so a chip lerped to the pot
-    // center lands *behind* the wide pill. Aim opponents a touch below it instead,
-    // so live bets ring cleanly under the pot (the hero's chip already sits lower).
-    const targetFy = isHero || desktop ? potFy : potFy + 0.05;
-    return { fx: a.fx + (0.5 - a.fx) * t, fy: a.fy + (targetFy - a.fy) * t };
+    // Direction is computed in pixel space (the felt is wider than it is tall) so the
+    // offset points visually at the pot rather than skewing on the wide axis. The step
+    // is an ABSOLUTE pixel distance — the pod is a fixed pixel size on any screen, so a
+    // fixed step clears it by a fixed margin (a fraction-of-felt step overshot to the
+    // pot on the narrow mobile column, and under-cleared the tall pods on desktop).
+    if (w > 0 && h > 0) {
+      const dxPx = (0.5 - a.fx) * w;
+      const dyPx = (potFy - a.fy) * h;
+      const len = Math.hypot(dxPx, dyPx) || 1;
+      // The hero pod is pinned to the bottom with its big hole cards ABOVE the
+      // nameplate, so its chip needs a larger step to clear the cards (a normal-sized
+      // step lands in the gap between them); opponents just clear their stack pill.
+      const isHero = seatNo === view.youSeat;
+      const distPx = isHero ? (desktop ? 150 : 120) : desktop ? 96 : 76;
+      return { fx: a.fx + ((dxPx / len) * distPx) / w, fy: a.fy + ((dyPx / len) * distPx) / h };
+    }
+    // Pre-measure fallback (size not yet known): a simple lerp toward the pot.
+    return { fx: a.fx + (0.5 - a.fx) * 0.4, fy: a.fy + (potFy - a.fy) * 0.4 };
   };
 
   // Resting chips only for LIVE, unfolded bets. A hand that ENDS (showdown /
@@ -620,19 +630,22 @@ export function Board({ view, desktop = false }: { view: TableView; desktop?: bo
 
 // ---------------- oval table ----------------
 
-/** A seat's position as 0..1 fractions of the table layer — k opponents spread
- *  across the arc (the hero owns the bottom). Shared by the pod placement and its
- *  committed-bet chip (which is lerped from here toward the pot). */
+/** A seat's position as 0..1 fractions of the table layer. The hero owns the bottom
+ *  (90°); the k opponents are spread EVENLY around the rest of the oval at equal
+ *  360/(k+1) gaps, symmetric to the hero on both sides — so 4 players sit N/E/S/W, 6
+ *  form an even hexagon, etc. Shared by the pod placement and its committed-bet chip. */
 function arcFrac(i: number, k: number, desktop: boolean): { fx: number; fy: number } {
   const cx = 0.5;
-  // Mobile: pull the arc up so the widest side seats + their stack pills clear the
+  // Mobile: pull the ring up so the widest side seats + their stack pills clear the
   // (now lower, more central) community board on a short portrait column.
   const cy = desktop ? 0.5 : 0.40;
-  // Mobile: keep the arc narrow enough that the far-left/right seats (and their
+  // Mobile: keep the ring narrow enough that the far-left/right seats (and their
   // cards + stack pills) stay fully on a ~380–500px viewport.
   const rx = desktop ? 0.378 : 0.34;
   const ry = desktop ? 0.396 : 0.33;
-  const a = ((130 + ((i + 1) / (k + 1)) * 280) * Math.PI) / 180;
+  // 90° = bottom center (the hero's spot); step evenly around from there.
+  const deg = 90 + (i + 1) * (360 / (k + 1));
+  const a = (deg * Math.PI) / 180;
   return { fx: cx + rx * Math.cos(a), fy: cy + ry * Math.sin(a) };
 }
 
@@ -695,12 +708,11 @@ export function OvalTable({ view, desktop = false }: { view: TableView; desktop?
   }, []);
 
   // Where the pot, board, and hero sit vertically (0..1 of the layer). The pot
-  // pill floats above the board; committed chips rest `BET_T` of the way from
-  // their seat toward the pot.
+  // pill floats above the board; committed chips rest a fixed step out from each
+  // pod toward the pot (see FeltCenter `restFrac`).
   const POT_FY = desktop ? 0.32 : 0.36;
   const BOARD_FY = desktop ? 0.45 : 0.57;
   const HERO_FY = desktop ? 0.9 : 0.86;
-  const BET_T = desktop ? 0.55 : 0.44;
   const anchors: SeatAnchor[] = [
     ...opponents.map((s, i) => ({ seatNo: s.seatNo, ...arcFrac(i, opponents.length, desktop) })),
     ...(hero ? [{ seatNo: hero.seatNo, fx: 0.5, fy: HERO_FY }] : []),
@@ -712,7 +724,7 @@ export function OvalTable({ view, desktop = false }: { view: TableView; desktop?
       <div ref={layerRef} style={{ position: "absolute", inset: 0, zIndex: 1 }}>
         {/* pot pill + halo + committed-bet chips + chip-sweep — drawn first so the
             seat pods and cards paint on top of the felt chips. */}
-        <FeltCenter view={view} desktop={desktop} anchors={anchors} potFy={POT_FY} betT={BET_T} size={size} />
+        <FeltCenter view={view} desktop={desktop} anchors={anchors} potFy={POT_FY} size={size} />
 
         <AnimatePresence>
           {opponents.length === 0 && (
@@ -1180,13 +1192,17 @@ function RaiseTray({
     commit(valOf(p * 100)); // exact cents — smooth drag, no big-blind snapping
   };
 
-  // Readout subtitle: how big the RAISE is as a fraction of the pot, plus the
-  // absolute depth in big blinds — the two numbers a player sizes against.
+  // A "raise" (facing a bet — the Dock button reads "Raise" whenever currentBet > 0)
+  // gets the stripped-down popup: number + slider only. Pot-fraction presets/vocab
+  // only make sense for an opening bet where YOU set the price, so they stay there.
+  const simple = view.currentBet > 0;
+  // Readout subtitle: absolute depth in big blinds, plus — for opening bets only —
+  // how big the bet is as a fraction of the pot. These are the numbers you size against.
   const potMult = potInc > 0 ? (amt - view.currentBet) / potInc : 0;
   const bbDeep = amt / step;
   const multStr = potInc > 0 ? (potMult < 1 ? potMult.toFixed(2).replace(/0$/, "") : potMult.toFixed(1).replace(/\.0$/, "")) + "× pot" : "";
   const bbStr = (Number.isInteger(bbDeep) ? bbDeep : bbDeep.toFixed(1)) + " BB";
-  const sub = [multStr, bbStr].filter(Boolean).join(" · ");
+  const sub = simple ? bbStr : [multStr, bbStr].filter(Boolean).join(" · ");
 
   // Presets follow how players actually size: preflop it's big-blind multiples
   // (opens/3-bets), postflop it's pot geometry (½/¾/pot). `view.board` is empty
@@ -1227,12 +1243,16 @@ function RaiseTray({
         { label: "5BB", v: bbTo(5) },
         { label: "All-in", v: max },
       ]
-    : [
-        { label: "½", v: raiseTo(0.5) },
-        { label: "Pot", v: potTo },
-        { label: "2×", v: twoPotTo },
-        { label: "All-in", v: max },
-      ]
+    : simple
+      ? // A raise: keep the slider clean — the pot-fraction ticks are the confusing
+        // part, so only mark the all-in edge for orientation.
+        [{ label: "All-in", v: max }]
+      : [
+          { label: "½", v: raiseTo(0.5) },
+          { label: "Pot", v: potTo },
+          { label: "2×", v: twoPotTo },
+          { label: "All-in", v: max },
+        ]
   ).filter((t) => t.v >= min && t.v <= max);
 
   const nudge = (dir: 1 | -1) => (
@@ -1272,7 +1292,7 @@ function RaiseTray({
         zIndex: 5,
       }}
     >
-      <motion.div variants={betTrayRowV} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16, marginBottom: 14 }}>
+      <motion.div variants={betTrayRowV} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16, marginBottom: simple ? 18 : 14 }}>
         <div style={{ display: "flex", alignItems: "baseline", gap: 11, minWidth: 0 }}>
           {editing ? (
             <input
@@ -1302,21 +1322,23 @@ function RaiseTray({
         </div>
       </motion.div>
 
-      <motion.div variants={betTrayRowV} style={{ display: "flex", gap: 6, marginBottom: 16 }}>
-        {presets.map((p) => {
-          const active = Math.abs(amt - snap(p.v)) < step / 2;
-          return (
-            <motion.button
-              key={p.label}
-              whileTap={tap}
-              onClick={() => setAmt(snap(p.v))}
-              style={{ flex: 1, minWidth: 0, minHeight: desktop ? undefined : 40, padding: desktop ? "10px 0" : "11px 2px", borderRadius: 11, cursor: "pointer", fontFamily: "inherit", fontSize: desktop ? 12.5 : 13.5, fontWeight: 700, border: active ? "1px solid transparent" : "1px solid var(--f-surface-border)", background: active ? "var(--f-accent)" : "transparent", color: active ? "var(--f-accent-ink)" : "var(--f-ink)" }}
-            >
-              {p.label}
-            </motion.button>
-          );
-        })}
-      </motion.div>
+      {!simple && (
+        <motion.div variants={betTrayRowV} style={{ display: "flex", gap: 6, marginBottom: 16 }}>
+          {presets.map((p) => {
+            const active = Math.abs(amt - snap(p.v)) < step / 2;
+            return (
+              <motion.button
+                key={p.label}
+                whileTap={tap}
+                onClick={() => setAmt(snap(p.v))}
+                style={{ flex: 1, minWidth: 0, minHeight: desktop ? undefined : 40, padding: desktop ? "10px 0" : "11px 2px", borderRadius: 11, cursor: "pointer", fontFamily: "inherit", fontSize: desktop ? 12.5 : 13.5, fontWeight: 700, border: active ? "1px solid transparent" : "1px solid var(--f-surface-border)", background: active ? "var(--f-accent)" : "transparent", color: active ? "var(--f-accent-ink)" : "var(--f-ink)" }}
+              >
+                {p.label}
+              </motion.button>
+            );
+          })}
+        </motion.div>
+      )}
 
       <motion.div variants={betTrayRowV} style={{ position: "relative", height: 54 }}>
         <div
@@ -1457,11 +1479,12 @@ function BuyInPanel({ view, mode, onDone, grabber = false }: { view: TableView; 
               style={{ width: 150, textAlign: "center", fontFamily: "var(--f-num-font)", fontSize: 42, fontWeight: 700, color: "var(--f-accent)", lineHeight: 1, background: "transparent", border: "none", borderBottom: "2px solid var(--f-accent)", outline: "none", padding: 0 }}
             />
           ) : (
-            <div onClick={openEdit} style={{ fontFamily: "var(--f-num-font)", fontSize: 42, fontWeight: 700, color: "var(--f-accent)", lineHeight: 1, cursor: "text" }}>
+            <div onClick={openEdit} style={{ display: "inline-flex", alignItems: "baseline", gap: 7, fontFamily: "var(--f-num-font)", fontSize: 42, fontWeight: 700, color: "var(--f-accent)", lineHeight: 1, cursor: "text", borderBottom: "1.5px dashed color-mix(in srgb, var(--f-accent) 50%, transparent)", paddingBottom: 4 }}>
               {usd(amt)}
+              <span aria-hidden style={{ fontSize: 15, opacity: 0.65 }}>✎</span>
             </div>
           )}
-          <div style={{ fontSize: 11.5, color: "var(--f-faint)", marginTop: 4 }}>{editing ? "type an amount · enter to set" : `${deep} BB deep · tap to edit`}</div>
+          <div style={{ fontSize: 11.5, color: editing ? "var(--f-faint)" : "var(--f-muted)", marginTop: 6 }}>{editing ? "type an amount · enter to set" : `${deep} BB deep · tap to type`}</div>
         </div>
         <motion.button whileTap={tap} onClick={() => setAmt((a) => clamp(a + step))} style={stepBtn} aria-label="More">＋</motion.button>
       </div>
