@@ -8,6 +8,19 @@ Minimal, pure-black, iOS-native UI.
 **Full build blueprint — the single source of truth:** [docs/PLAN.md](docs/PLAN.md)
 (architecture, poker engine, ledger math, real-time protocol, security, phased roadmap).
 
+## Frontend principle — UX is the top priority
+When designing or changing ANYTHING on the front end, user experience comes first — above code
+tidiness, above architectural purity. Think like the player holding the phone:
+- **Instant feedback.** A tap must produce a visible response *now*, never after a network
+  round-trip. Reflect the user's own action optimistically on the client (see `apps/web/src/socket.ts`
+  `act()`), then let the authoritative server view confirm it. Nothing should sit frozen while we wait.
+- **Paced, not fast.** Animations should read as deliberate and smooth — a recurring failure mode here
+  is making motion *too fast/jarring*. Fix lag by removing dead time *before* an animation starts
+  (optimism, no leading beat on your own move), not by shortening the animation itself. Keep the
+  choreography beats (`apps/web/src/choreograph.ts` `BEAT`) watchable.
+- **Judge it by feel.** Before shipping a UI change, walk the actual interaction: click → what does the
+  user see, and when? If there's a gap between the click and the response, that's the bug.
+
 ## Stack
 Monorepo (pnpm workspaces):
 - `packages/protocol` — shared Zod message schemas + inferred types (`@kig/protocol`)

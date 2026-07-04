@@ -159,7 +159,62 @@ export const sendChat = (text: string) => send({ t: "chat", text });
 export const topUp = (amount: number) => send({ t: "topUp", amount });
 export const leave = () => send({ t: "leave" });
 export const startHand = () => send({ t: "startHand" });
-export const act = (action: GameAction) => send({ t: "action", action });
+
+/**
+ * Reflect the hero's OWN action the instant they tap it, without waiting for the
+ * server round-trip. Everything that changes on your own action is knowable and
+ * exact on the client — the chip you push (0, the call amount, or the raise `to`),
+ * your stack, the pot, and the fact that your turn is over — with no engine or
+ * side-pot logic (that only affects the pot total, which moves by the same delta,
+ * and the NEXT actor, which we don't guess: we just clear the clock). We paint that
+ * optimistic view immediately, then send. The authoritative server view lands ~1
+ * RTT later; the choreography diffs from this optimistic view, so the follow-up
+ * (next player's turn, a street, a showdown, the award) flows on seamlessly.
+ *
+ * Only the seat on the clock can act, so if the current view says it isn't our turn
+ * we drop the tap before it hits the wire — that's almost always a double-tap whose
+ * first tap already painted the optimistic view and cleared our turn, and the server
+ * would only bounce it back as an error toast. Optimism itself is skipped mid-script
+ * (we can't paint an exact frame then); the action still sends.
+ */
+export const act = (action: GameAction): void => {
+  const v = useStore.getState().view;
+  // Suppress a stale/duplicate tap before sending (the optimistic paint below has
+  // already ended our turn, so a second tap reads as "not our turn" here).
+  if (v && (v.legal === null || v.youSeat === null || v.toActSeat !== v.youSeat)) return;
+  send({ t: "action", action });
+  if (!v || v.legal === null || v.youSeat === null || v.toActSeat !== v.youSeat || playing) return;
+
+  const seats = v.seats.map((s) => ({ ...s }));
+  const me = seats.find((s) => s.seatNo === v.youSeat);
+  if (!me) return;
+
+  let pot = v.pot;
+  if (action.kind === "fold") {
+    me.status = "folded";
+    me.hasCards = false; // the pod's cards muck via their exit animation
+    me.lastAction = { kind: "fold", amount: me.committedThisRound };
+  } else if (action.kind === "check") {
+    me.lastAction = { kind: "check", amount: 0 }; // server reports 0 for a check
+  } else {
+    // call | bet | raise: slide a known number of chips from stack onto the felt.
+    const target = action.kind === "raise" ? action.to : me.committedThisRound + v.legal.callAmount;
+    const delta = Math.max(0, Math.min(target - me.committedThisRound, me.stack));
+    me.stack -= delta;
+    me.committedThisRound += delta;
+    pot += delta;
+    const allin = me.stack <= 0;
+    me.status = allin ? "allin" : "active";
+    me.lastAction = { kind: allin ? "allin" : action.kind === "call" ? "call" : v.currentBet === 0 ? "bet" : "raise", amount: me.committedThisRound };
+  }
+  me.isToAct = false;
+
+  // Paint immediately, but DON'T overwrite `lastReal`: leaving it as the real
+  // pre-action view means the server's follow-up still diffs through the deliberate
+  // "action lands → hold a beat → move the spotlight" choreography (whose first frame
+  // equals this optimistic view, so no flicker) rather than snapping the next player in.
+  showTable({ ...v, seats, pot, toActSeat: null, deadlineTs: null, legal: null });
+};
 export const addBot = (seatNo: number, style: BotStyle, buyIn: number) => send({ t: "addBot", seatNo, style, buyIn });
 export const removeBot = (seatNo: number) => send({ t: "removeBot", seatNo });
 export const deleteTable = (tableId?: string) => send({ t: "deleteTable", ...(tableId ? { tableId } : {}) });
