@@ -17,9 +17,11 @@ let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 // timeline, so the table reads move-by-move. `lastReal` is the last genuine
 // server view (what we diff against); intermediates never become `lastReal`.
 let lastReal: TableView | null = null;
+let latestReal: TableView | null = null; // newest server view, updated even mid-script
 let scriptTimer: ReturnType<typeof setTimeout> | undefined;
 let pending: TableView | null = null; // newest server view held while a script plays
 let playing = false;
+let actedTurnKey: string | null = null; // decision point we already sent an action for
 
 function clearPacing() {
   clearTimeout(scriptTimer);
@@ -27,6 +29,8 @@ function clearPacing() {
   pending = null;
   playing = false;
   lastReal = null;
+  latestReal = null;
+  actedTurnKey = null;
 }
 
 function showTable(view: TableView) {
@@ -58,6 +62,7 @@ function play(steps: Step[], finalReal: TableView) {
 }
 
 function applyTableView(view: TableView) {
+  latestReal = view; // the authoritative "now", even while a script is playing
   // Mid-script: keep only the newest server view; it's flushed when the script
   // finishes (coalescing anything that piled up during a long run-out).
   if (playing) {
@@ -97,6 +102,8 @@ function open() {
     else if (m.t === "closed") enterLobby(); // the table's owner closed it — back to the lobby
     else if (m.t === "error") {
       useStore.setState({ error: m.msg });
+      // A rejected action must not leave this turn locked — let the user re-tap.
+      actedTurnKey = null;
       // A dead join target (e.g. an invite link to a table that was deleted) would
       // otherwise strand us mid-join with no view; fall back to the lobby.
       if (m.code === "NO_TABLE") enterLobby();
@@ -171,25 +178,46 @@ export const startHand = () => send({ t: "startHand" });
  * RTT later; the choreography diffs from this optimistic view, so the follow-up
  * (next player's turn, a street, a showdown, the award) flows on seamlessly.
  *
- * Only the seat on the clock can act, so if the current view says it isn't our turn
- * we drop the tap before it hits the wire — that's almost always a double-tap whose
- * first tap already painted the optimistic view and cleared our turn, and the server
- * would only bounce it back as an error toast. Optimism itself is skipped mid-script
- * (we can't paint an exact frame then); the action still sends.
+ * Taps are validated against `latestReal` — the newest REAL server view — never
+ * the displayed frame. The choreography shows intermediate frames with
+ * `toActSeat: null` while the action buttons are already up (the "action landed,
+ * spotlight moves in a beat" staircase); a tap during that beat must count, not
+ * silently drop. When one lands mid-script we fast-forward: the hero's own move
+ * outranks the tail of the previous beat. Double-taps are deduped per decision
+ * point (`actedTurnKey`), and a rejected action unlocks it (see onmessage).
  */
 export const act = (action: GameAction): void => {
-  const v = useStore.getState().view;
-  // Suppress a stale/duplicate tap before sending (the optimistic paint below has
-  // already ended our turn, so a second tap reads as "not our turn" here).
-  if (v && (v.legal === null || v.youSeat === null || v.toActSeat !== v.youSeat)) return;
-  send({ t: "action", action });
-  if (!v || v.legal === null || v.youSeat === null || v.toActSeat !== v.youSeat || playing) return;
+  const real = latestReal;
+  if (!real || real.legal === null || real.youSeat === null || real.toActSeat !== real.youSeat) return;
 
-  const seats = v.seats.map((s) => ({ ...s }));
-  const me = seats.find((s) => s.seatNo === v.youSeat);
+  // One action per decision point. The optimistic paint can't be the guard (it
+  // never touches `latestReal`), so key on the exact turn we're answering.
+  const turnKey = `${real.tableId}|${real.handNo}|${real.street}|${real.toActSeat}|${real.currentBet}`;
+  if (actedTurnKey === turnKey) return;
+
+  // A dropped socket must not paint a success that silently rewinds on reconnect.
+  if (!ws || ws.readyState !== WebSocket.OPEN) {
+    useStore.setState({ error: "reconnecting — try again in a moment" });
+    return;
+  }
+  actedTurnKey = turnKey;
+  send({ t: "action", action });
+
+  // Fast-forward any playing script: the action that passed us the turn already
+  // landed on its first frame, and the hero has moved on.
+  clearTimeout(scriptTimer);
+  scriptTimer = undefined;
+  playing = false;
+  pending = null;
+  // The server's follow-up must diff from the state we acted on — its staircase's
+  // first frame equals this optimistic view, so the handoff is flicker-free.
+  lastReal = real;
+
+  const seats = real.seats.map((s) => ({ ...s }));
+  const me = seats.find((s) => s.seatNo === real.youSeat);
   if (!me) return;
 
-  let pot = v.pot;
+  let pot = real.pot;
   if (action.kind === "fold") {
     me.status = "folded";
     me.hasCards = false; // the pod's cards muck via their exit animation
@@ -198,22 +226,18 @@ export const act = (action: GameAction): void => {
     me.lastAction = { kind: "check", amount: 0 }; // server reports 0 for a check
   } else {
     // call | bet | raise: slide a known number of chips from stack onto the felt.
-    const target = action.kind === "raise" ? action.to : me.committedThisRound + v.legal.callAmount;
+    const target = action.kind === "raise" ? action.to : me.committedThisRound + real.legal.callAmount;
     const delta = Math.max(0, Math.min(target - me.committedThisRound, me.stack));
     me.stack -= delta;
     me.committedThisRound += delta;
     pot += delta;
     const allin = me.stack <= 0;
     me.status = allin ? "allin" : "active";
-    me.lastAction = { kind: allin ? "allin" : action.kind === "call" ? "call" : v.currentBet === 0 ? "bet" : "raise", amount: me.committedThisRound };
+    me.lastAction = { kind: allin ? "allin" : action.kind === "call" ? "call" : real.currentBet === 0 ? "bet" : "raise", amount: me.committedThisRound };
   }
   me.isToAct = false;
 
-  // Paint immediately, but DON'T overwrite `lastReal`: leaving it as the real
-  // pre-action view means the server's follow-up still diffs through the deliberate
-  // "action lands → hold a beat → move the spotlight" choreography (whose first frame
-  // equals this optimistic view, so no flicker) rather than snapping the next player in.
-  showTable({ ...v, seats, pot, toActSeat: null, deadlineTs: null, legal: null });
+  showTable({ ...real, seats, pot, toActSeat: null, deadlineTs: null, legal: null });
 };
 export const addBot = (seatNo: number, style: BotStyle, buyIn: number) => send({ t: "addBot", seatNo, style, buyIn });
 export const removeBot = (seatNo: number) => send({ t: "removeBot", seatNo });

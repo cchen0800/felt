@@ -120,6 +120,10 @@ export function deriveScript(prev: TableView | null, next: TableView): Step[] {
     // Hold the "action landed" frame longer for a fold (cards muck) or a check.
     const kind = next.seats.find((s) => s.seatNo === prev.toActSeat)?.lastAction?.kind;
     const beat = kind === "fold" ? BEAT.fold : kind === "check" ? BEAT.check : BEAT.action;
+    // Frame 1 deliberately keeps `next.legal`: if the turn passed to the hero,
+    // the action buttons appear one beat before the spotlight. That's fine —
+    // socket.act() validates taps against the latest REAL view (not this frame),
+    // so a tap during the beat counts and fast-forwards the script.
     return [
       { view: { ...next, toActSeat: null, deadlineTs: null, seats: unlit(next.seats) }, delayBefore: 0 },
       { view: next, delayBefore: beat },
