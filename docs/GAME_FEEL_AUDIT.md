@@ -22,7 +22,11 @@ hero input, and refuses to paint optimistically while the socket is down (shows 
 toast instead). Verified live: an instant tap in the old dead-tap window sends synchronously,
 and rapid double-taps produce exactly one action.
 
-### 2. Auto-deal stomps the showdown payoff — OBSERVED (won a $72 pot with KK and never saw the reveal/award)
+### 2. Auto-deal stomps the showdown payoff — ✅ FIXED 2026-07-03
+(client: `play()` holds `BEAT.award` = 2.2s after a choreographed completion before flushing the
+queued next hand; completion staircases no longer replay on complete→complete broadcasts.
+server: contested showdowns auto-deal at 7s instead of 4s. Verified live: full run-out → reveal
+→ award → count-up plays, next hand at the 7s beat.)
 `apps/server/src/game/table.ts:27` (`AUTO_DEAL_DELAY_MS = 4000`) vs client run-out+award
 choreography ≈ 5–6s (`choreograph.ts:92-101` + award slide/count-up in `components.tsx`).
 The next hand's view arrives mid-script and flushes the moment the script drains — opponent's
@@ -31,7 +35,10 @@ what you beat.
 **Fix:** scale auto-deal delay by hand-end type (showdown/all-in needs ~7s), or let the client
 hold the new-hand view until the award script completes.
 
-### 3. The whole table reflows whenever the dock changes height — CONFIRMED in code
+### 3. The whole table reflows whenever the dock changes height — ✅ FIXED 2026-07-03
+(DockWrap 90px floor + safe-area inset; waiting state is one row; complete-state controls stay
+collapsed until the award settles. Verified live: pot pill pixel-stable through an entire
+all-in hand including the award.)
 `apps/web/src/App.tsx:130-134`, `components.tsx:739` (OvalTable `flex:1`), `components.tsx:2342`.
 The dock is in the same flex column as the felt and its height differs across states
 (waiting text / 3 buttons / hand-complete stack of 4 rows), so every seat/pot/chip —
@@ -39,7 +46,7 @@ The dock is in the same flex column as the felt and its height differs across st
 mid-pot-award. Feel: the table "breathes"/jumps constantly.
 **Fix:** reserve a fixed dock height (max state) or absolutely overlay the dock.
 
-### 4. Raise flow friction — OBSERVED + confirmed
+### 4. Raise flow friction — ✅ MOSTLY FIXED 2026-07-03 (disarm + pot math; cards-fade & steppers remain)
 - 300ms disarmed confirm: after tapping Raise, the confirm renders **disabled at ~0.77 opacity**
   (measured live at 80ms and 230ms) — fast players' taps get eaten. `components.tsx:876-900,991`.
   **Fix:** arm on first `pointerup` after open instead of a timer.
@@ -51,7 +58,9 @@ mid-pot-award. Feel: the table "breathes"/jumps constantly.
 - No ± steppers, no 2.5x/3x BB presets, no typed amount, no last-size memory; slider maps ~200
   steps across ~340px.
 
-### 5. Refresh / reconnect mid-hand is a scramble — OBSERVED
+### 5. Refresh / reconnect mid-hand is a scramble — ✅ MOSTLY FIXED 2026-07-03
+(rejoin-on-reload via per-tab sessionStorage, 15s keepalive ping, offline taps rejected with a
+toast. Remaining: the timer's stale first render on rejoin.)
 - Reload mid-hand → **lobby**, not your seat (`socket.ts:132-143` only honors `?t=` invites).
   The lobby card then says "Take a seat →" even though you're seated in a live hand.
 - On rejoin the turn timer's first render showed **4s** before snapping to the true ~53s
@@ -64,7 +73,9 @@ mid-pot-award. Feel: the table "breathes"/jumps constantly.
 **Fix:** persist `{tableId}` and rejoin on load; gate `act()` + buttons on `status==="online"`;
 add the 15s ping.
 
-### 6. Waiting feels dead — no alerts, no pre-select
+### 6. Waiting feels dead — ✅ MOSTLY FIXED 2026-07-03
+(vibrate + hidden-tab title flash on turn open; Check/Fold pre-select fires itself when the turn
+opens — verified live; guests now see "Waiting for {host} to deal…". Remaining: sound, "call any".)
 No sound/vibration/title-flash/notification anywhere when it's your turn (grep-confirmed).
 No check/fold pre-select, no auto-check-when-free, no "call any". With bots pacing 1.6–3.4s per
 move plus beats, pre-select would erase most perceived waiting. Guests (non-hosts) also get no
@@ -128,12 +139,12 @@ no negative stacks.
 
 ## Server (apps/server) — session boundaries
 
-### S1. MAJOR — idle sweep deletes paused tables with humans and a live ledger
+### S1. MAJOR — idle sweep deletes paused tables with humans and a live ledger — ✅ FIXED 2026-07-03 (paused tables exempt; test added)
 `table.ts:922-927` + `ws/connection.ts:18` (3h TTL) + `table.ts:908-914` (cascading DB delete).
 "Pause overnight, settle tomorrow" = table, ledger, and history erased at hour 3.
 **Fix:** exempt paused tables (or tables with human chips) from the sweep, or archive instead of delete.
 
-### S2. MAJOR — after a restart, departed players show as raw UUIDs in settle-up
+### S2. MAJOR — after a restart, departed players show as raw UUIDs in settle-up — ✅ FIXED 2026-07-03 (`departed` jsonb column, migration 0005; test added)
 `table.ts:656-674` persists names only for *seated* players; `nameOf` falls back to the userId
 (`table.ts:613`). Breaks the settle screen and leaks user UUIDs to every client, violating the
 "no userId leaves the server" invariant.
@@ -146,7 +157,7 @@ no negative stacks.
 `server.ts:57-59` rate-limits HTTP only; ws default frame limit is 100MiB. One chat message costs
 a full per-viewer re-serialization to every socket (~15× amplification for a flooder).
 
-### S5. MAJOR — acting while paused drains the actor's entire time bank
+### S5. MAJOR — acting while paused drains the actor's entire time bank — ✅ FIXED 2026-07-03 (act() rejects while paused; resume re-arms fresh; test added)
 `table.ts:376-389` freezes the clock but `act()` has no paused guard and `chargeTimeBank`
 (`table.ts:537-540`) bills wall-clock including the pause. Reproduced: 5-min pause → bank 30000→0.
 
