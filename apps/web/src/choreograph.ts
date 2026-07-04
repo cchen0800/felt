@@ -22,7 +22,10 @@ export type Step = { view: TableView; delayBefore: number };
 // like a normal deal; `reveal` lets hands sit face-up before the pot is pushed.
 // `fold`/`check` are longer than a normal `action` so the quiet moves (a muck
 // sliding into the felt, a knock-and-check) get a moment before the turn passes.
-export const BEAT = { street: 1000, reveal: 1200, action: 360, check: 650, fold: 750 } as const;
+// `award` is the hold AFTER a choreographed completion's final frame lands — the
+// pot slide (550+950ms, components.tsx AWARD) plus the stack count-up need to
+// play before a queued next-hand view is allowed to flush (socket.ts play()).
+export const BEAT = { street: 1000, reveal: 1200, action: 360, check: 650, fold: 750, award: 2200 } as const;
 
 /** Hide every non-hero player's hole cards (they fall back to card backs). */
 function backsOnly(seats: SeatView[]): SeatView[] {
@@ -87,9 +90,15 @@ export function deriveScript(prev: TableView | null, next: TableView): Step[] {
   const complete = next.phase === "complete";
   const contested = next.seats.filter((s) => s.status !== "folded").length > 1;
 
+  // The reveal/award staircases below choreograph the TRANSITION into a completed
+  // hand. A view arriving while the hand already sits complete (chat, a top-up,
+  // a host toggle) must NOT replay them — the preAward frames would visibly dip
+  // the winner's stack back down and re-run the award.
+  const wasComplete = prev.phase === "complete";
+
   // All-in run-out: the hand completes contested with the board having jumped.
   // Reveal each remaining street on its own beat, flip hands up, then award.
-  if (complete && contested && added > 0) {
+  if (complete && !wasComplete && contested && added > 0) {
     const hold = prev.street;
     const steps: Step[] = [];
     for (const L of [3, 4]) {
@@ -101,7 +110,7 @@ export function deriveScript(prev: TableView | null, next: TableView): Step[] {
   }
 
   // Check-down showdown (board already full): show the hands, beat, then award.
-  if (complete && contested && added === 0) {
+  if (complete && !wasComplete && contested && added === 0) {
     return [
       { view: { ...next, payouts: undefined, seats: preAward(unlit(next.seats), next.payouts) }, delayBefore: 0 },
       { view: next, delayBefore: BEAT.reveal },

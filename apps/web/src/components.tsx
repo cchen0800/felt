@@ -876,14 +876,33 @@ export function Dock({ view, onSettle, onSummary, onHost, desktop = false }: { v
   const [raising, setRaising] = useState(false);
   const [amt, setAmt] = useState(0);
   // Guard against a double-tap on "Bet" bleeding straight into the confirm tap:
-  // the button relabels in place to "Raise to X", so ignore the confirm for
-  // ~300ms after the tray opens (B1).
+  // the button relabels in place to "Raise to X", so swallow confirm taps for a
+  // short beat after the tray opens (B1). Interacting with the tray (slider or a
+  // preset) arms immediately — sizing a raise IS the proof it's deliberate.
   const [armed, setArmed] = useState(false);
   const legal = view.legal;
   const min = legal?.minRaiseTo ?? 0;
   const max = legal?.maxRaiseTo ?? 0;
+  const me = view.seats.find((s) => s.isYou);
+  const preselect = useStore((s) => s.preselect);
   // A hand needs ≥2 players holding chips (busted seats linger until they rebuy).
   const dealable = view.seats.filter((s) => s.stack > 0).length >= 2;
+  // The tall complete-state controls (Deal / rebuy / host link) expand the dock,
+  // which reflows the whole felt — never let that happen DURING the award: hold
+  // them until the pot slide + count-up have played. A cold mount of an
+  // already-complete hand shows them immediately.
+  const [awardSettled, setAwardSettled] = useState(view.phase === "complete");
+  const prevPhase = useRef(view.phase);
+  useEffect(() => {
+    const was = prevPhase.current;
+    prevPhase.current = view.phase;
+    if (view.phase === "complete" && was !== "complete") {
+      setAwardSettled(false);
+      const id = window.setTimeout(() => setAwardSettled(true), AWARD.settle + AWARD.travel + 900);
+      return () => clearTimeout(id);
+    }
+    if (view.phase !== "complete") setAwardSettled(true);
+  }, [view.phase]);
   // Reset the bet-sizing tray whenever it's not our turn, so a new hand starts on the
   // Fold/Call/Raise buttons instead of re-opening the raise slider from the previous turn.
   useEffect(() => {
@@ -895,7 +914,7 @@ export function Dock({ view, onSettle, onSummary, onHost, desktop = false }: { v
     if (!raising) return;
     setAmt(min);
     setArmed(false);
-    const id = setTimeout(() => setArmed(true), 300);
+    const id = setTimeout(() => setArmed(true), 220);
     return () => clearTimeout(id);
   }, [raising, min]);
   // Let the table know the bet tray is open so it fades the hero's own cards out
@@ -922,35 +941,75 @@ export function Dock({ view, onSettle, onSummary, onHost, desktop = false }: { v
           })
           .join("   ·   ")
       : "Hand complete";
+    const hostName = view.seats.find((s) => s.isHost)?.name;
     return (
       <DockWrap>
         <motion.div initial={{ opacity: 0, scale: 0.9, y: 6 }} animate={{ opacity: 1, scale: 1, y: 0 }} transition={snappy} style={{ textAlign: "center", fontSize: 14, color: "var(--f-muted)", marginBottom: 12 }}>
           {winLabel}
         </motion.div>
-        {view.sessionEnded ? (
-          <>
-            <div style={{ textAlign: "center", fontSize: 12, color: "var(--f-accent)", fontWeight: 700, letterSpacing: 0.5, marginBottom: 10 }}>THAT WAS THE LAST HAND</div>
-            <PrimaryBtn label="See results →" onClick={() => onSummary?.()} />
-          </>
-        ) : (
-          view.isHost &&
-          (dealable ? (
-            <PrimaryBtn pill label={view.lastCall ? "Deal last hand" : "Deal next hand"} onClick={() => startHand()} />
-          ) : (
-            <div style={{ textAlign: "center", fontSize: 13, color: "var(--f-faint)", padding: "4px 0" }}>Need 2 players with chips to deal.</div>
-          ))
+        {awardSettled && (
+          <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={smooth}>
+            {view.sessionEnded ? (
+              <>
+                <div style={{ textAlign: "center", fontSize: 12, color: "var(--f-accent)", fontWeight: 700, letterSpacing: 0.5, marginBottom: 10 }}>THAT WAS THE LAST HAND</div>
+                <PrimaryBtn label="See results →" onClick={() => onSummary?.()} />
+              </>
+            ) : view.isHost ? (
+              dealable ? (
+                <PrimaryBtn pill label={view.lastCall ? "Deal last hand" : "Deal next hand"} onClick={() => startHand()} />
+              ) : (
+                <div style={{ textAlign: "center", fontSize: 13, color: "var(--f-faint)", padding: "4px 0" }}>Need 2 players with chips to deal.</div>
+              )
+            ) : (
+              // Guests get told what the wait is — the game's cadence shouldn't
+              // hinge on an invisible host action (audit finding 11).
+              <div style={{ textAlign: "center", fontSize: 13, color: "var(--f-faint)", padding: "4px 0" }}>
+                {view.autoDeal ? "Next hand starting…" : `Waiting for ${hostName ?? "the host"} to deal…`}
+              </div>
+            )}
+            <SeatControls view={view} desktop={desktop} />
+            {view.isHost && !view.sessionEnded && <HostControlsLink onClick={() => onHost?.()} />}
+          </motion.div>
         )}
-        <SeatControls view={view} desktop={desktop} />
-        {view.isHost && !view.sessionEnded && <HostControlsLink onClick={() => onHost?.()} />}
       </DockWrap>
     );
   }
 
   if (!legal) {
+    // Mid-hand, waiting on others: offer a check/fold pre-select so the player can
+    // disengage — the armed action fires itself the moment their turn opens
+    // (socket.ts onRealView), turning dead waiting time into set-and-forget.
+    const canPreselect = view.phase === "playing" && me?.status === "active";
     return (
       <DockWrap>
-        <div style={{ textAlign: "center", fontSize: 13, color: "var(--f-faint)", padding: "6px 0" }}>
-          {view.phase === "playing" ? "Waiting for other players…" : "Waiting to start…"}
+        {view.lastCall && (
+          <div style={{ textAlign: "center", fontSize: 11, fontWeight: 700, letterSpacing: 0.8, color: "var(--f-accent)", marginBottom: 8 }}>· LAST HAND ·</div>
+        )}
+        {/* One row, same height as the action row — the waiting ↔ my-turn dock swap
+            must not change the dock's height (the felt above reflows if it does). */}
+        <div style={{ display: "flex", alignItems: "center", justifyContent: canPreselect ? "space-between" : "center", gap: 10, minHeight: 48, padding: "0 2px" }}>
+          <span style={{ fontSize: 13, color: "var(--f-faint)" }}>
+            {view.phase === "playing" ? "Waiting for other players…" : "Waiting to start…"}
+          </span>
+          {canPreselect && (
+            <motion.button
+              whileTap={tap}
+              onClick={() => setStore({ preselect: preselect === "checkfold" ? null : "checkfold" })}
+              style={{
+                padding: "8px 16px",
+                borderRadius: 99,
+                fontSize: 12,
+                fontWeight: 700,
+                whiteSpace: "nowrap",
+                background: preselect === "checkfold" ? "var(--f-primary)" : "transparent",
+                color: preselect === "checkfold" ? "var(--f-primary-ink)" : "var(--f-muted)",
+                border: preselect === "checkfold" ? "none" : "1px solid var(--f-surface-border)",
+                cursor: "pointer",
+              }}
+            >
+              {preselect === "checkfold" ? "✓ Check/Fold" : "Check/Fold"}
+            </motion.button>
+          )}
         </div>
         {view.phase === "waiting" && view.isHost && view.seats.length >= 2 && !view.sessionEnded && (
           <div style={{ marginTop: 8 }}>
@@ -977,7 +1036,7 @@ export function Dock({ view, onSettle, onSummary, onHost, desktop = false }: { v
           swapping the whole dock to a separate screen — the Fold/Call row never moves. */}
       <AnimatePresence>
         {raising && legal.canRaise && (
-          <RaiseTray view={view} amt={amt} setAmt={setAmt} min={min} max={max} onClose={() => setRaising(false)} />
+          <RaiseTray view={view} amt={amt} setAmt={setAmt} min={min} max={max} onClose={() => setRaising(false)} onInteract={() => setArmed(true)} />
         )}
       </AnimatePresence>
       {view.lastCall && (
@@ -988,7 +1047,9 @@ export function Dock({ view, onSettle, onSummary, onHost, desktop = false }: { v
         <SecondaryBtn label={legal.canCheck ? "Check" : `Call ${usd(legal.callAmount)}`} onClick={() => act(legal.canCheck ? { kind: "check" } : { kind: "call" })} />
         {legal.canRaise &&
           (raising ? (
-            <PrimaryBtn label={confirmLabel} grow disabled={!armed} onClick={confirmRaise} />
+            // Not visually disabled while unarmed — the guard in confirmRaise just
+            // swallows the double-tap bleed; the button must look (and be) live.
+            <PrimaryBtn label={confirmLabel} grow onClick={confirmRaise} />
           ) : (
             <PrimaryBtn label={view.currentBet === 0 ? "Bet" : "Raise"} grow onClick={() => setRaising(true)} />
           ))}
@@ -1010,6 +1071,7 @@ function RaiseTray({
   min,
   max,
   onClose,
+  onInteract,
 }: {
   view: TableView;
   amt: number;
@@ -1017,9 +1079,21 @@ function RaiseTray({
   min: number;
   max: number;
   onClose: () => void;
+  onInteract?: () => void;
 }) {
   const trackRef = useRef<HTMLDivElement | null>(null);
   const clamp = (v: number) => Math.max(min, Math.min(max, v));
+  // Presets land on big-blind multiples like the slider (a pot of $12.37 must
+  // not produce a $6.19 bet), still clamped to the legal [min, max].
+  const snap = (v: number) => {
+    const step = Math.max(1, view.bigBlind);
+    return clamp(Math.round(v / step) * step);
+  };
+  // A pot-size raise is raise-TO = currentBet + (pot as it stands after you call).
+  // `view.pot` already contains every live bet including yours, so only the call
+  // is missing from it. (The old `currentBet + pot` undershot preflop and
+  // overshot postflop.)
+  const toCall = Math.max(0, view.currentBet - (view.seats.find((s) => s.isYou)?.committedThisRound ?? 0));
   const fillPct = max > min ? ((amt - min) / (max - min)) * 100 : 0;
 
   const fromEvent = (clientX: number) => {
@@ -1040,6 +1114,9 @@ function RaiseTray({
       initial="initial"
       animate="animate"
       exit="exit"
+      // Any interaction with the tray (slider drag, preset tap) proves the raise
+      // is deliberate — the Dock uses this to arm the confirm immediately.
+      onPointerDownCapture={onInteract}
       style={{
         position: "absolute",
         left: 16,
@@ -1085,8 +1162,8 @@ function RaiseTray({
       </motion.div>
       <motion.div variants={betTrayRowV} style={{ display: "flex", gap: 7, marginTop: 12 }}>
         <Chip label="Min" onClick={() => setAmt(min)} />
-        <Chip label="½ Pot" onClick={() => setAmt(clamp(view.currentBet + Math.round(view.pot / 2)))} />
-        <Chip label="Pot" onClick={() => setAmt(clamp(view.currentBet + view.pot))} />
+        <Chip label="½ Pot" onClick={() => setAmt(snap(view.currentBet + (view.pot + toCall) / 2))} />
+        <Chip label="Pot" onClick={() => setAmt(snap(view.currentBet + view.pot + toCall))} />
         <Chip label="All-in" onClick={() => setAmt(max)} />
       </motion.div>
     </motion.div>
@@ -2341,7 +2418,25 @@ export function TableChat({ view, desktop = false }: { view: TableView; desktop?
 
 function DockWrap({ children }: { children: React.ReactNode }) {
   return (
-    <motion.div className="felt-dock" variants={dockV} initial="initial" animate="animate" style={{ position: "relative", zIndex: 3, padding: "14px 16px 24px", background: "var(--f-dock-fade)" }}>
+    <motion.div
+      className="felt-dock"
+      variants={dockV}
+      initial="initial"
+      animate="animate"
+      style={{
+        position: "relative",
+        zIndex: 3,
+        // Safe-area: in the installed PWA the action row must clear the iPhone
+        // home-indicator swipe zone (mis-taps on Fold/Call are unforgivable).
+        padding: "14px 16px calc(24px + env(safe-area-inset-bottom))",
+        // A stable floor: the common in-hand states (waiting row ↔ action row ↔
+        // compact award line) must render at the SAME height — the felt above is
+        // %-positioned, so any dock height change shifts every seat/pot/chip.
+        // 90px = 14 top pad + 48 action row + 24 bottom pad + button borders.
+        minHeight: "calc(90px + env(safe-area-inset-bottom))",
+        background: "var(--f-dock-fade)",
+      }}
+    >
       {children}
     </motion.div>
   );

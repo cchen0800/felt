@@ -1,6 +1,6 @@
 import type { BotStyle, ClientMsg, CreateTable, GameAction, ServerMsg, TableView } from "@kig/protocol";
 import { useStore } from "./store";
-import { deriveScript, type Step } from "./choreograph";
+import { BEAT, deriveScript, type Step } from "./choreograph";
 
 let ws: WebSocket | null = null;
 let started = false;
@@ -44,12 +44,22 @@ function play(steps: Step[], finalReal: TableView) {
   const tick = () => {
     if (i >= steps.length) {
       lastReal = finalReal;
-      playing = false;
-      if (pending) {
-        const p = pending;
-        pending = null;
-        applyTableView(p);
-      }
+      // Hold the award moment after a choreographed completion: the pot slide +
+      // stack count-up play AFTER the final frame lands, and an auto-dealt next
+      // hand arriving mid-script would otherwise flush the instant the script
+      // ends and stomp the payoff. `playing` stays true so newer views keep
+      // coalescing into `pending` during the hold.
+      const awarded =
+        finalReal.phase === "complete" && finalReal.payouts && Object.keys(finalReal.payouts).length > 0;
+      const hold = awarded && steps.length > 1 ? BEAT.award : 0;
+      scriptTimer = setTimeout(() => {
+        playing = false;
+        if (pending) {
+          const p = pending;
+          pending = null;
+          applyTableView(p);
+        }
+      }, hold);
       return;
     }
     const step = steps[i++]!;
@@ -61,8 +71,52 @@ function play(steps: Step[], finalReal: TableView) {
   tick();
 }
 
+// --- turn alerts + pre-select ---------------------------------------------
+// Both key off the REAL view stream (never choreography frames): an alert the
+// moment the server puts you on the clock, and an armed check/fold that fires
+// itself a beat after your turn opens.
+
+const BASE_TITLE = typeof document !== "undefined" ? document.title : "Kig";
+let preselectTimer: ReturnType<typeof setTimeout> | undefined;
+
+const isMyTurn = (v: TableView | null): boolean =>
+  !!v && v.youSeat !== null && v.toActSeat === v.youSeat && v.legal !== null;
+
+function onRealView(prev: TableView | null, view: TableView) {
+  // Pre-select is per-hand: a new hand (or leaving the table) clears it.
+  if (!prev || prev.tableId !== view.tableId || prev.handNo !== view.handNo) {
+    useStore.setState({ preselect: null });
+  }
+  const turnOpened = isMyTurn(view) && !isMyTurn(prev);
+  if (turnOpened) {
+    // A buzz on the wrist beats a spotlight you're not looking at. (No-op where
+    // unsupported, e.g. iOS Safari — the title flash below covers hidden tabs.)
+    try {
+      navigator.vibrate?.(60);
+    } catch {
+      /* not supported */
+    }
+    if (document.hidden) document.title = "● Your turn — Kig";
+
+    const armed = useStore.getState().preselect;
+    if (armed === "checkfold") {
+      // Fire like a fast player, not a robot: a short beat after the turn opens.
+      clearTimeout(preselectTimer);
+      preselectTimer = setTimeout(() => {
+        const real = latestReal;
+        if (!isMyTurn(real) || useStore.getState().preselect !== "checkfold") return;
+        useStore.setState({ preselect: null });
+        act(real!.legal!.canCheck ? { kind: "check" } : { kind: "fold" });
+      }, 350);
+    }
+  }
+  if (!isMyTurn(view)) document.title = BASE_TITLE;
+}
+
 function applyTableView(view: TableView) {
+  const prevReal = latestReal;
   latestReal = view; // the authoritative "now", even while a script is playing
+  onRealView(prevReal, view);
   // Mid-script: keep only the newest server view; it's flushed when the script
   // finishes (coalescing anything that piled up during a long run-out).
   if (playing) {
@@ -80,16 +134,24 @@ function resubscribe() {
   send({ t: "join", tableId: target.tableId });
 }
 
+let pingTimer: ReturnType<typeof setInterval> | undefined;
+
 function open() {
   const proto = location.protocol === "https:" ? "wss" : "ws";
   ws = new WebSocket(`${proto}://${location.host}/ws`);
 
   ws.onopen = () => {
     useStore.setState({ status: "online" });
+    // App-level keepalive: broadcasts only fire on state change, so a quiet
+    // table (everyone waiting, host away) would otherwise go silent long enough
+    // for Cloudflare's ~100s idle timeout to kill the socket in production.
+    clearInterval(pingTimer);
+    pingTimer = setInterval(() => send({ t: "ping", text: "ka" }), 15_000);
     resubscribe(); // restore whatever screen we were on, across reconnects
   };
   ws.onclose = () => {
     useStore.setState({ status: "offline" });
+    clearInterval(pingTimer);
     clearTimeout(reconnectTimer);
     reconnectTimer = setTimeout(open, 1200);
   };
@@ -124,9 +186,23 @@ export function send(msg: ClientMsg) {
   if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
 }
 
+/** Where to land after a refresh/PWA re-open: the table you were at, if any.
+ *  sessionStorage is per-tab and survives reloads — exactly the "app hiccuped
+ *  mid-hand" case — without pinning every future visit to an old table. */
+const LAST_TABLE_KEY = "kig.lastTable";
+const rememberTable = (tableId: string | null) => {
+  try {
+    if (tableId) sessionStorage.setItem(LAST_TABLE_KEY, tableId);
+    else sessionStorage.removeItem(LAST_TABLE_KEY);
+  } catch {
+    /* storage unavailable (private mode) — landing just falls back to the lobby */
+  }
+};
+
 /** Show the lobby: subscribe to the live table list. Keeps any seat we hold. */
 export function enterLobby() {
   clearPacing(); // drop any held street view so it can't overwrite the lobby
+  rememberTable(null); // an explicit lobby visit is the new landing target
   target = { kind: "lobby" };
   useStore.setState({ mode: "lobby", view: null, watching: false });
   send({ t: "lobby" });
@@ -138,12 +214,22 @@ export function enterLobby() {
 // would wrongly fall back to the lobby.
 const inviteTableId = typeof location !== "undefined" ? new URLSearchParams(location.search).get("t") : null;
 
-/** First landing once signed in: jump straight into a shared invite table if the
- *  URL carried one, otherwise show the lobby. */
+/** First landing once signed in: a shared invite link wins; otherwise return
+ *  straight to the table this tab was at (a reload mid-hand must land you back
+ *  at your seat, not the lobby, while your action clock burns); else the lobby.
+ *  A dead remembered table bounces via the NO_TABLE error → enterLobby. */
 export function landing() {
+  let remembered: string | null = null;
+  try {
+    remembered = sessionStorage.getItem(LAST_TABLE_KEY);
+  } catch {
+    /* fall through to the lobby */
+  }
   if (inviteTableId) {
     if (location.search) history.replaceState(null, "", location.pathname); // tidy the URL
     joinTable(inviteTableId);
+  } else if (remembered) {
+    joinTable(remembered);
   } else {
     enterLobby();
   }
@@ -157,6 +243,7 @@ export function createTable(cfg: CreateTable) {
  *  live table as a spectator instead of the buy-in screen until you take a seat. */
 export function joinTable(tableId: string, watch = false) {
   target = { kind: "table", tableId };
+  rememberTable(tableId);
   useStore.setState({ tableId, watching: watch });
   send({ t: "join", tableId });
 }
@@ -201,6 +288,8 @@ export const act = (action: GameAction): void => {
     return;
   }
   actedTurnKey = turnKey;
+  clearTimeout(preselectTimer); // a manual action supersedes any armed pre-select
+  useStore.setState({ preselect: null });
   send({ t: "action", action });
 
   // Fast-forward any playing script: the action that passed us the turn already

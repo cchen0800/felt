@@ -21,6 +21,9 @@ interface State {
   /** True when the player chose "Watch instead" from the lobby — show the live
    *  table as a spectator rather than the buy-in screen (until they take a seat). */
   watching: boolean;
+  /** Armed while waiting on others: auto-check when your turn opens (or fold if
+   *  facing a bet). Cleared on use, on a manual action, and at every new hand. */
+  preselect: "checkfold" | null;
   set: (p: Partial<State>) => void;
 }
 
@@ -34,5 +37,6 @@ export const useStore = create<State>((set) => ({
   error: null,
   betTray: false,
   watching: false,
+  preselect: null,
   set,
 }));
