@@ -346,3 +346,14 @@ export const lastHand = (on: boolean) => send({ t: "lastHand", on });
 export const setAutoDeal = (on: boolean) => send({ t: "setAutoDeal", on });
 export const setActionTime = (seconds: number) => send({ t: "setActionTime", seconds });
 export const setPaused = (on: boolean) => send({ t: "setPaused", on });
+// --- Phase-2 action features ---
+/** Toggle my own auto-straddle preference (posts a UTG straddle when I'm under the gun). */
+export const straddle = (on: boolean) => send({ t: "straddle", on });
+/** Host: arm the next hand as a bomb pot in the given board mode. */
+export const bombNext = (mode: "flop" | "river") => send({ t: "bombNext", mode });
+/** Respond to a run-it-twice offer while all-in. */
+export const runItChoice = (choice: "once" | "twice") => send({ t: "runItChoice", choice });
+/** Host: allow/disallow straddles for the table. */
+export const setStraddle = (on: boolean) => send({ t: "setStraddle", on });
+/** Host: enable/disable the run-it-twice offer for the table. */
+export const setRunItTwice = (on: boolean) => send({ t: "setRunItTwice", on });

@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AnimatePresence, animate, motion, useAnimationControls, useMotionValue, useSpring, useTransform } from "framer-motion";
 import { BOT_STYLE_META, type BotStyle, type LobbyTableView, type SeatView, type TableView } from "@kig/protocol";
-import { act, addBot, createTable, deleteTable, joinTable, lastHand, leave, removeBot, sendChat, setActionTime, setAutoDeal, setPaused, sit, startHand, topUp } from "./socket";
+import { act, addBot, bombNext, createTable, deleteTable, joinTable, lastHand, leave, removeBot, runItChoice, sendChat, setActionTime, setAutoDeal, setPaused, setRunItTwice, setStraddle, sit, startHand, straddle, topUp } from "./socket";
 import { claimUsername, logout, uploadAvatar } from "./api";
 import { PlaceholderAvatar } from "./avatars";
 import { useStore } from "./store";
@@ -775,8 +775,9 @@ export function SeatPod({ s, deadlineTs, serverNow, won, dealIndex = 0, desktop 
 
 /** The community cards. The pot now lives in its own pill above the board (see
  *  FeltCenter), so this renders only the five card slots. */
-export function Board({ view, desktop = false }: { view: TableView; desktop?: boolean }) {
-  const slots = [0, 1, 2, 3, 4].map((i) => view.board[i] ?? null);
+export function Board({ view, desktop = false, cards }: { view: TableView; desktop?: boolean; cards?: (string | null)[] }) {
+  const src = cards ?? view.board;
+  const slots = [0, 1, 2, 3, 4].map((i) => src[i] ?? null);
   return (
     <div style={{ display: "flex", gap: desktop ? 9 : 7 }}>
       {slots.map((c, i) => (
@@ -787,6 +788,29 @@ export function Board({ view, desktop = false }: { view: TableView; desktop?: bo
         <PlayingCard key={c ?? `slot-${i}`} card={c} size={desktop ? "lg" : "md"} delay={i < 3 ? i * 0.16 : 0.12} reveal />
       ))}
     </div>
+  );
+}
+
+/** Two community boards, stacked and labelled — shown when a hand is RUN TWICE. */
+function DualBoard({ view, desktop = false }: { view: TableView; desktop?: boolean }) {
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: desktop ? 9 : 6, alignItems: "flex-start" }}>
+      {view.boards.map((b, i) => (
+        <div key={i} style={{ display: "flex", alignItems: "center", gap: desktop ? 10 : 7 }}>
+          <span style={{ width: desktop ? 40 : 30, flex: "none", fontSize: desktop ? 10 : 9, fontWeight: 800, letterSpacing: 0.5, textTransform: "uppercase", color: "var(--f-muted)" }}>Run {i + 1}</span>
+          <Board view={view} desktop={desktop} cards={b} />
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/** A small marker over the board flagging this hand as a bomb pot (its board mode). */
+function BombBadge({ mode }: { mode: "flop" | "river" }) {
+  return (
+    <motion.div initial={{ opacity: 0, y: -4, scale: 0.9 }} animate={{ opacity: 1, y: 0, scale: 1 }} transition={snappy} style={{ fontSize: 10, fontWeight: 800, letterSpacing: 0.6, textTransform: "uppercase", color: "var(--f-accent-ink)", background: "var(--f-accent)", borderRadius: 99, padding: "3px 11px", whiteSpace: "nowrap" }}>
+      💣 Bomb Pot{mode === "river" ? " · to river" : ""}
+    </motion.div>
   );
 }
 
@@ -914,8 +938,9 @@ export function OvalTable({ view, desktop = false }: { view: TableView; desktop?
           ))}
         </AnimatePresence>
 
-        <div style={{ position: "absolute", top: `${BOARD_FY * 100}%`, left: "50%", transform: "translate(-50%,-50%)", zIndex: 4 }}>
-          <Board view={view} desktop={desktop} />
+        <div style={{ position: "absolute", top: `${BOARD_FY * 100}%`, left: "50%", transform: "translate(-50%,-50%)", zIndex: 4, display: "flex", flexDirection: "column", alignItems: "center", gap: desktop ? 8 : 6 }}>
+          {view.bombPotMode && <BombBadge mode={view.bombPotMode} />}
+          {view.boards.length > 1 ? <DualBoard view={view} desktop={desktop} /> : <Board view={view} desktop={desktop} />}
         </div>
 
         {hero && (
@@ -1014,6 +1039,32 @@ function SeatControls({ view, desktop = false, compact = false }: { view: TableV
   );
 }
 
+/** The run-it-twice offer, shown in the dock to each all-in contesting player.
+ *  Picking "twice" waits for the others; any "once" (or the deadline) runs a
+ *  single board. Both stay live so a player can change their mind before it resolves. */
+function RunoutPrompt({ view, desktop = false }: { view: TableView; desktop?: boolean }) {
+  const p = view.runoutPrompt!;
+  const status = p.youChoice
+    ? p.youChoice === "twice"
+      ? p.waiting > 0
+        ? `Waiting on ${p.waiting} more…`
+        : "Running it twice"
+      : "Running once"
+    : "You're all in — run the board twice?";
+  return (
+    <DockWrap desktop={desktop}>
+      <div style={{ textAlign: "center", marginBottom: 10 }}>
+        <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: 0.8, textTransform: "uppercase", color: "var(--f-accent)" }}>All in</div>
+        <div style={{ fontSize: 13, color: "var(--f-muted)", marginTop: 3 }}>{status}</div>
+      </div>
+      <div style={{ display: "flex", gap: 10 }}>
+        <SecondaryBtn tone={p.youChoice === "once" ? "warn" : "safe"} label="Run once" onClick={() => runItChoice("once")} />
+        <PrimaryBtn grow label={p.youChoice === "twice" ? "✓ Run it twice" : "Run it twice"} onClick={() => runItChoice("twice")} />
+      </div>
+    </DockWrap>
+  );
+}
+
 export function Dock({ view, onSettle, onSummary, desktop = false }: { view: TableView; onSettle?: () => void; onSummary?: () => void; desktop?: boolean }) {
   const [raising, setRaising] = useState(false);
   const [amt, setAmt] = useState(0);
@@ -1066,6 +1117,10 @@ export function Dock({ view, onSettle, onSummary, desktop = false }: { view: Tab
     setStore({ betTray: raising });
     return () => setStore({ betTray: false });
   }, [raising, setStore]);
+
+  // A run-it-twice offer is live for this (all-in) player — the choice takes over
+  // the dock until the board is dealt.
+  if (view.runoutPrompt) return <RunoutPrompt view={view} desktop={desktop} />;
 
   if (view.phase === "complete") {
     const winners = Object.entries(view.payouts ?? {});
@@ -1173,6 +1228,29 @@ export function Dock({ view, onSettle, onSummary, desktop = false }: { view: Tab
     const dealBtn = view.phase === "waiting" && dealable && !view.sessionEnded && (
       <PrimaryBtn pill label={view.lastCall ? "Deal last hand" : "Deal"} onClick={() => startHand()} />
     );
+    // A UTG straddle is a per-player preference (auto-posts when you're under the
+    // gun) — offered to any seated player when the table allows straddles.
+    const straddleBtn = view.straddleAllowed && me && (
+      <motion.button
+        whileTap={tap}
+        onClick={() => straddle(!view.youStraddle)}
+        title="Auto-post a UTG straddle (2× BB) the hands you're under the gun"
+        style={{
+          padding: "8px 16px",
+          borderRadius: 99,
+          fontSize: 12,
+          fontWeight: 700,
+          whiteSpace: "nowrap",
+          background: view.youStraddle ? "var(--f-accent)" : "transparent",
+          color: view.youStraddle ? "var(--f-accent-ink)" : "var(--f-muted)",
+          border: view.youStraddle ? "none" : "1px solid var(--f-surface-border)",
+          cursor: "pointer",
+          fontFamily: "inherit",
+        }}
+      >
+        {view.youStraddle ? "✓ Straddle" : "Straddle"}
+      </motion.button>
+    );
     // Desktop: one centred row at the dock's fixed height (no stacking → no felt shift).
     if (desktop) {
       return (
@@ -1181,6 +1259,7 @@ export function Dock({ view, onSettle, onSummary, desktop = false }: { view: Tab
             {view.lastCall && <span style={{ fontSize: 11, fontWeight: 700, letterSpacing: 0.8, color: "var(--f-accent)" }}>· LAST HAND ·</span>}
             <span style={{ fontSize: 13, color: "var(--f-faint)" }}>{waitingText}</span>
             {preselectBtn}
+            {straddleBtn}
             {dealBtn}
             {view.phase === "waiting" && <SeatControls view={view} desktop compact />}
           </div>
@@ -1194,9 +1273,12 @@ export function Dock({ view, onSettle, onSummary, desktop = false }: { view: Tab
         )}
         {/* One row, same height as the action row — the waiting ↔ my-turn dock swap
             must not change the dock's height (the felt above reflows if it does). */}
-        <div style={{ display: "flex", alignItems: "center", justifyContent: canPreselect ? "space-between" : "center", gap: 10, minHeight: 48, padding: "0 2px" }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: canPreselect || straddleBtn ? "space-between" : "center", gap: 10, minHeight: 48, padding: "0 2px" }}>
           <span style={{ fontSize: 13, color: "var(--f-faint)" }}>{waitingText}</span>
-          {preselectBtn}
+          <div style={{ display: "flex", gap: 8 }}>
+            {straddleBtn}
+            {preselectBtn}
+          </div>
         </div>
         {dealBtn && <div style={{ marginTop: 8 }}>{dealBtn}</div>}
         {/* Rebuy / leave are only safe between hands (server blocks them mid-hand). */}
@@ -2141,6 +2223,9 @@ export function CreateForm({ desktop = false, onDone }: { desktop?: boolean; onD
   const [minBuy, setMinBuy] = useState(4000);
   const [maxBuy, setMaxBuy] = useState(20000);
   const [bots, setBots] = useState<BotStyle[]>([]);
+  const [straddleOn, setStraddleOn] = useState(false);
+  const [ritOn, setRitOn] = useState(false);
+  const [bombEvery, setBombEvery] = useState(0); // 0 = only when the host triggers one
   const maxBots = Math.max(0, seats - 1); // always leave a seat for the creator
   const buyStep = Math.max(bb, 1000); // step by a big blind, but never finer than $10
 
@@ -2157,7 +2242,18 @@ export function CreateForm({ desktop = false, onDone }: { desktop?: boolean; onD
   const submit = () => {
     if (err) return;
     const seated = bots.slice(0, maxBots);
-    createTable({ name: name.trim(), smallBlind: sb, bigBlind: bb, maxSeats: seats, minBuyIn: minBuy, maxBuyIn: maxBuy, bots: seated.length ? seated : undefined });
+    createTable({
+      name: name.trim(),
+      smallBlind: sb,
+      bigBlind: bb,
+      maxSeats: seats,
+      minBuyIn: minBuy,
+      maxBuyIn: maxBuy,
+      bots: seated.length ? seated : undefined,
+      straddle: straddleOn,
+      runItTwice: ritOn,
+      bombPotEvery: bombEvery,
+    });
     onDone();
   };
 
@@ -2241,6 +2337,24 @@ export function CreateForm({ desktop = false, onDone }: { desktop?: boolean; onD
       <div style={{ fontSize: 12, color: "var(--f-faint)", marginTop: 10 }}>No bots — invite friends to fill the seats.</div>
     );
 
+  const featureFields = (
+    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+      <ToggleRow title="Straddles" sub="Let players post a UTG straddle (a voluntary 2× big blind before the deal)." on={straddleOn} onToggle={() => setStraddleOn((v) => !v)} />
+      <ToggleRow title="Run it twice" sub="Offer to deal the board twice when players are all-in with cards to come." on={ritOn} onToggle={() => setRitOn((v) => !v)} />
+      <SegRow
+        title="Bomb pots"
+        sub="Auto-run a bomb pot (everyone antes, straight to the flop) on a cadence. Off = only when the host triggers one."
+        options={[
+          { value: 0, label: "Off" },
+          { value: 5, label: "Every 5" },
+          { value: 10, label: "Every 10" },
+        ]}
+        value={bombEvery}
+        onPick={(v) => setBombEvery(v)}
+      />
+    </div>
+  );
+
   // Desktop: two columns — inputs on the left, live preview + bots on the right.
   if (desktop) {
     return (
@@ -2267,6 +2381,10 @@ export function CreateForm({ desktop = false, onDone }: { desktop?: boolean; onD
               <div>
                 <FieldLabel right={<span style={{ fontSize: 12, color: "var(--f-muted)", fontFamily: "var(--f-num-font)" }}>{buyDepthStr}</span>}>Buy-in range</FieldLabel>
                 <div style={{ display: "flex", gap: 12 }}>{buyFields}</div>
+              </div>
+              <div>
+                <FieldLabel>Action features</FieldLabel>
+                {featureFields}
               </div>
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
@@ -2326,6 +2444,10 @@ export function CreateForm({ desktop = false, onDone }: { desktop?: boolean; onD
       <div>
         <FieldLabel right={<span style={{ fontSize: 12, color: "var(--f-muted)", fontFamily: "var(--f-num-font)" }}>{buyDepthStr}</span>}>Buy-in range</FieldLabel>
         <div style={{ display: "flex", gap: 10 }}>{buyFields}</div>
+      </div>
+      <div>
+        <FieldLabel>Action features</FieldLabel>
+        {featureFields}
       </div>
       <div>
         <FieldLabel right={botCount}>{botsLabel}</FieldLabel>
@@ -2560,6 +2682,22 @@ export function Settings({ current, onPick, view, desktop = false }: { current: 
           options={TURN_CLOCKS.map((s) => ({ value: s, label: `${s}s` }))}
           value={view.actionSeconds}
           onPick={(s) => setActionTime(s)}
+        />
+        <ToggleRow title="Straddles" sub="Let players post a UTG straddle — a voluntary 2× big blind before the deal." on={view.straddleAllowed} onToggle={() => setStraddle(!view.straddleAllowed)} />
+        <ToggleRow title="Run it twice" sub="When players are all-in with cards to come, offer to deal the remaining board twice." on={view.runItTwice} onToggle={() => setRunItTwice(!view.runItTwice)} />
+        <SegRow
+          title="Bomb pot — next hand"
+          sub={
+            view.bombArmed
+              ? `Armed: the next hand is a bomb pot run ${view.bombArmed === "river" ? "to the river" : "to the flop"}.`
+              : "Everyone antes, no preflop — deal straight to the flop. Pick a mode to run one next hand."
+          }
+          options={[
+            { value: "flop", label: "To flop" },
+            { value: "river", label: "To river" },
+          ]}
+          value={view.bombArmed ?? ""}
+          onPick={(m) => bombNext(m as "flop" | "river")}
         />
       </div>
     ) : null;
@@ -3017,6 +3155,41 @@ function HostControlsBody({ view, onSettle }: { view: TableView; onSettle: () =>
           <div style={{ fontSize: 11.5, color: "var(--f-faint)", marginTop: 2 }}>Start each hand automatically</div>
         </div>
         <Toggle on={view.autoDeal} onToggle={() => setAutoDeal(!view.autoDeal)} />
+      </div>
+
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 14, padding: "13px 15px" }}>
+        <div>
+          <div style={{ fontSize: 14, fontWeight: 600 }}>Straddles</div>
+          <div style={{ fontSize: 11.5, color: "var(--f-faint)", marginTop: 2 }}>Allow a UTG straddle</div>
+        </div>
+        <Toggle on={view.straddleAllowed} onToggle={() => setStraddle(!view.straddleAllowed)} />
+      </div>
+
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 14, padding: "13px 15px" }}>
+        <div>
+          <div style={{ fontSize: 14, fontWeight: 600 }}>Run it twice</div>
+          <div style={{ fontSize: 11.5, color: "var(--f-faint)", marginTop: 2 }}>Offer on all-in run-outs</div>
+        </div>
+        <Toggle on={view.runItTwice} onToggle={() => setRunItTwice(!view.runItTwice)} />
+      </div>
+
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 14, padding: "13px 15px", gap: 10 }}>
+        <div style={{ minWidth: 0 }}>
+          <div style={{ fontSize: 14, fontWeight: 600 }}>💣 Bomb pot</div>
+          <div style={{ fontSize: 11.5, color: "var(--f-faint)", marginTop: 2 }}>{view.bombArmed ? `Armed: next hand runs to the ${view.bombArmed === "river" ? "river" : "flop"}` : "Deal one next hand"}</div>
+        </div>
+        <div style={{ display: "flex", gap: 6, flex: "none" }}>
+          {(["flop", "river"] as const).map((m) => (
+            <motion.button
+              key={m}
+              whileTap={tap}
+              onClick={() => bombNext(m)}
+              style={{ padding: "8px 12px", borderRadius: 10, cursor: "pointer", fontFamily: "inherit", fontSize: 12.5, fontWeight: 700, border: view.bombArmed === m ? "none" : "1px solid var(--f-surface-border)", background: view.bombArmed === m ? "var(--f-accent)" : "transparent", color: view.bombArmed === m ? "var(--f-accent-ink)" : "var(--f-ink)", textTransform: "capitalize" }}
+            >
+              {m}
+            </motion.button>
+          ))}
+        </div>
       </div>
 
       <HostPlayers view={view} />

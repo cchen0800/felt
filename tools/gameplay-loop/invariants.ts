@@ -121,7 +121,43 @@ export function checkState(s: HandState, ctx: HandContext, actionsApplied: numbe
     }
   }
 
-  // 7. Termination bound.
+  // 7. Bomb pot: no blinds were posted, and exactly one ante per seat.
+  if (s.bombPot) {
+    const blinds = s.events.filter((e) => e.type === "BLIND_POSTED" || e.type === "STRADDLE_POSTED").length;
+    if (blinds > 0) v.push({ code: "BOMBPOT_HAS_BLINDS", message: `${blinds} blind/straddle posts in a bomb pot` });
+    const antes = s.events.filter((e) => e.type === "ANTE_POSTED").length;
+    if (antes !== s.players.length)
+      v.push({ code: "BOMBPOT_ANTE_COUNT", message: `${antes} antes for ${s.players.length} seats` });
+  }
+
+  // 8. Straddle: exactly one straddle post, and the straddler put in ≥ 2×BB.
+  if (s.straddleSeat !== null) {
+    const straddles = s.events.filter((e) => e.type === "STRADDLE_POSTED").length;
+    if (straddles !== 1) v.push({ code: "STRADDLE_EVENT_COUNT", message: `${straddles} straddle posts` });
+    const str = s.players.find((p) => p.seat === s.straddleSeat);
+    if (str && str.committedTotal < s.config.bigBlind * 2n)
+      v.push({ code: "STRADDLE_TOO_SMALL", message: `straddler committed ${str.committedTotal} < 2×BB`, seat: s.straddleSeat });
+  }
+
+  // 9. Board integrity: no card is dealt twice on a board, no hole card ever
+  //    appears on a board, and boards match the run count. A contested showdown
+  //    always has full 5-card board(s); uncontested wins may end with a partial.
+  const contestedShowdown = complete && s.players.filter((p) => p.status !== "folded").length >= 2;
+  if (complete && s.boards.length && s.boards.length !== s.runs)
+    v.push({ code: "BOARD_RUN_COUNT", message: `${s.boards.length} boards for ${s.runs} runs` });
+  for (const b of s.boards) {
+    if (new Set(b).size !== b.length) v.push({ code: "BOARD_DUP_CARD", message: `duplicate card on board ${b.join(" ")}` });
+    if (contestedShowdown && b.length !== 5)
+      v.push({ code: "BOARD_WRONG_LENGTH", message: `showdown board has ${b.length} cards: ${b.join(" ")}` });
+  }
+  const boardCards = new Set(s.boards.flat());
+  for (const p of s.players) {
+    if (!p.holeCards) continue;
+    for (const c of p.holeCards)
+      if (boardCards.has(c)) v.push({ code: "HOLE_ON_BOARD", message: `seat ${p.seat} hole ${c} also on a board`, seat: p.seat });
+  }
+
+  // 10. Termination bound.
   if (!complete && actionsApplied >= ctx.actionLimit)
     v.push({ code: "HAND_NOT_TERMINATING", message: `${actionsApplied} actions, still ${s.street}` });
 

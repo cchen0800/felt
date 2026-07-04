@@ -35,6 +35,11 @@ export const BOT_STYLE_META: { id: BotStyle; label: string; blurb: string }[] = 
   { id: "random", label: "Wildcard", blurb: "Unpredictable, any legal move" },
 ];
 
+/** Bomb-pot board mode: run only to the flop (then bet normally) or all the way
+ *  to the river with no betting. */
+export const BombPotMode = z.enum(["flop", "river"]);
+export type BombPotMode = z.infer<typeof BombPotMode>;
+
 /** Fields a player picks when creating a table (the "full config" lobby form). */
 export const CreateTable = z.object({
   name: z.string().min(1).max(40),
@@ -45,6 +50,17 @@ export const CreateTable = z.object({
   maxBuyIn: z.number().int().min(1).max(100_000_000),
   /** Bots to pre-seat at full stacks the moment the table is born (lobby setup). */
   bots: z.array(BotStyle).max(8).optional(),
+  // ---- Phase-2 action features (all optional; default off for legacy tables) ----
+  /** Allow players to post a UTG straddle (a voluntary 2×BB before the deal). */
+  straddle: z.boolean().optional(),
+  /** Offer run-it-twice when players are all-in with cards to come. */
+  runItTwice: z.boolean().optional(),
+  /** Auto-deal a bomb pot every N hands (0/undefined = only when the host triggers one). */
+  bombPotEvery: z.number().int().min(0).max(50).optional(),
+  /** Chips each player antes into a bomb pot (defaults to the big blind). */
+  bombPotAnte: z.number().int().min(1).max(1_000_000).optional(),
+  /** Board mode for auto/host-triggered bomb pots. */
+  bombPotMode: BombPotMode.optional(),
 });
 export type CreateTable = z.infer<typeof CreateTable>;
 
@@ -90,6 +106,18 @@ export const ClientMsg = z.discriminatedUnion("t", [
    *  act before their time bank kicks in (and then auto-check/fold). Takes effect
    *  on the next player's turn; never yanks the clock from someone mid-decision. */
   z.object({ t: z.literal("setActionTime"), seconds: z.number().int().min(10).max(120) }),
+  // ---- Phase-2 action features ----
+  /** Toggle YOUR straddle preference: when on, you auto-post a UTG straddle the
+   *  hands you're under the gun (if the table allows straddles). */
+  z.object({ t: z.literal("straddle"), on: z.boolean() }),
+  /** Host-only: arm the NEXT hand as a bomb pot in the given board mode. */
+  z.object({ t: z.literal("bombNext"), mode: BombPotMode }),
+  /** Respond to a run-it-twice offer while all-in with cards to come. */
+  z.object({ t: z.literal("runItChoice"), choice: z.enum(["once", "twice"]) }),
+  /** Host-only: allow/disallow straddles for the table. */
+  z.object({ t: z.literal("setStraddle"), on: z.boolean() }),
+  /** Host-only: enable/disable the run-it-twice offer for the table. */
+  z.object({ t: z.literal("setRunItTwice"), on: z.boolean() }),
 ]);
 export type ClientMsg = z.infer<typeof ClientMsg>;
 
@@ -226,6 +254,34 @@ export const TableView = z.object({
   settlement: SettleView,
   /** Recent table chat (oldest→newest), capped server-side. Ephemeral — not persisted. */
   chat: z.array(ChatMessage),
+  // ---- Phase-2 action features ----
+  /** Table config: straddles allowed / run-it-twice enabled / auto-bomb frequency. */
+  straddleAllowed: z.boolean(),
+  runItTwice: z.boolean(),
+  bombPotEvery: z.number(),
+  /** The viewer has opted to auto-straddle when under the gun. */
+  youStraddle: z.boolean(),
+  /** The seat that posted a straddle THIS hand (for the badge), or null. */
+  straddleSeat: z.number().nullable(),
+  /** This hand's bomb-pot board mode (marker), or null on a normal hand. */
+  bombPotMode: BombPotMode.nullable(),
+  /** A bomb pot the host has armed for the NEXT hand, or null. */
+  bombArmed: BombPotMode.nullable(),
+  /** How many boards this hand ran (1 normally, 2 when run twice). */
+  runs: z.number(),
+  /** Each run's board (`boards[0]` mirrors `board`). One entry for a normal hand. */
+  boards: z.array(z.array(z.string())),
+  /** A live run-it-twice offer, sent ONLY to the contesting all-in players. */
+  runoutPrompt: z
+    .object({
+      /** Epoch ms the offer auto-resolves to "once". */
+      deadlineTs: z.number().nullable(),
+      /** The viewer's own choice so far, or null if they haven't picked. */
+      youChoice: z.enum(["once", "twice"]).nullable(),
+      /** How many contesting players still haven't chosen. */
+      waiting: z.number(),
+    })
+    .nullable(),
 });
 export type TableView = z.infer<typeof TableView>;
 
