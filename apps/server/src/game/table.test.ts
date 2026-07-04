@@ -125,14 +125,20 @@ describe("settlement after a hand", () => {
 });
 
 describe("seating & re-buys after a completed hand", () => {
-  it("rejects seat changes mid-hand but allows top-up / new seats once complete, resetting state", () => {
+  it("lets a new player sit mid-hand (dealt in next hand) but blocks top-up / leave, and allows top-up / new seats once complete", () => {
     const t = new Table("t1", cfg, stub);
     t.sit("u0", "Alice", 0, 100);
     t.sit("u1", "Bob", 1, 100);
     t.startHand("u0", deckWith([]));
 
-    // During an active hand: no seat changes at all.
-    expect(() => t.sit("u2", "Cara", 2, 100)).toThrow();
+    // A brand-new player can take an empty seat mid-hand — they watch this hand
+    // and are dealt in on the next one, so they sit idle with no cards for now.
+    t.sit("u2", "Cara", 2, 100);
+    expect(t.seatedCount()).toBe(3);
+    const midHand = t.viewFor("u2").seats.find((s) => s.seatNo === 2)!;
+    expect(midHand.status).toBe("idle");
+    expect(midHand.hasCards).toBe(false);
+    // But mutating a seat that could be live in the hand stays blocked mid-hand.
     expect(() => t.topUp("u0", 50)).toThrow();
     expect(() => t.leave("u1")).toThrow();
 
@@ -146,11 +152,8 @@ describe("seating & re-buys after a completed hand", () => {
     t.topUp("u0", 40);
     expect(t.viewFor("u0").seats.find((s) => s.seatNo === 0)!.stack).toBe(before + 40);
 
-    // Seat a brand-new player in an empty seat after the completed hand.
-    t.sit("u2", "Cara", 2, 100);
-    expect(t.seatedCount()).toBe(3);
-
-    // Next hand deals the new player in and resets lastPayouts + reveal.
+    // Cara (who sat mid-hand) is still seated; the next hand deals her in and
+    // resets lastPayouts + reveal.
     t.startHand("u0");
     const v = t.viewFor("u2");
     expect(v.payouts).toBeUndefined();

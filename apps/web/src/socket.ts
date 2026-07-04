@@ -114,6 +114,12 @@ function onRealView(prev: TableView | null, view: TableView) {
 }
 
 function applyTableView(view: TableView) {
+  // Drop a view for a table we're no longer subscribed to. When you leave, the
+  // server sends one last table snapshot (your conn is still in the table's
+  // socket set as `leave` broadcasts) — a *seatless* view that would otherwise
+  // race our optimistic switch to the lobby and strand you on the buy-in screen.
+  // `target` is the screen we actually asked for, so gate on it.
+  if (target?.kind !== "table" || target.tableId !== view.tableId) return;
   const prevReal = latestReal;
   latestReal = view; // the authoritative "now", even while a script is playing
   onRealView(prevReal, view);

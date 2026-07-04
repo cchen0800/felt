@@ -693,6 +693,25 @@ export function SeatPod({ s, deadlineTs, serverNow, won, dealIndex = 0, desktop 
               </motion.div>
             )}
           </AnimatePresence>
+          {/* Face chip: while the cards are up (which otherwise hides who's in the
+              seat), a small ringed avatar overlaps the cards' bottom-left corner so
+              the opponent's face is always on the table — mirroring the hero, whose
+              face anchors its pill. Clear of the timer (top-right), dealer button
+              (bottom-right), and action badge (top-center). */}
+          <AnimatePresence>
+            {s.hasCards && (
+              <motion.div
+                key="facechip"
+                initial={{ opacity: 0, scale: 0.6 }}
+                animate={{ opacity: 1, scale: 1 }}
+                exit={{ opacity: 0, scale: 0.6 }}
+                transition={snappy}
+                style={{ position: "absolute", left: desktop ? -14 : -9, bottom: desktop ? -12 : -8, zIndex: 5, borderRadius: 99, padding: 2, background: "var(--f-elevated)", boxShadow: "0 3px 10px rgba(0,0,0,.4), 0 0 0 1.5px var(--f-surface-border)" }}
+              >
+                <Avatar name={s.name} url={s.avatarUrl} size={desktop ? 30 : 21} />
+              </motion.div>
+            )}
+          </AnimatePresence>
         </div>
         {s.isButton && (
           <motion.span initial={{ scale: 0 }} animate={{ scale: 1 }} transition={snappy} style={{ position: "absolute", right: -7, bottom: -6, width: 17, height: 17, borderRadius: 99, background: "var(--f-chip)", color: "var(--f-chip-ink)", fontSize: 9, fontWeight: 700, display: "flex", alignItems: "center", justifyContent: "center" }}>
@@ -1130,7 +1149,14 @@ export function Dock({ view, onSettle, onSummary, desktop = false }: { view: Tab
     // disengage — the armed action fires itself the moment their turn opens
     // (socket.ts onRealView), turning dead waiting time into set-and-forget.
     const canPreselect = view.phase === "playing" && me?.status === "active";
-    const waitingText = view.phase === "playing" ? "Waiting for other players…" : "Waiting to start…";
+    // A player who just sat while a hand is running isn't in it (status "idle")
+    // — reassure them they're in for the next one rather than "waiting on others".
+    const joiningMidHand = view.phase === "playing" && me?.status === "idle";
+    const waitingText = joiningMidHand
+      ? "You're in — dealt in next hand"
+      : view.phase === "playing"
+        ? "Waiting for other players…"
+        : "Waiting to start…";
     const preselectBtn = canPreselect && (
       <motion.button
         whileTap={tap}

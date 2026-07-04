@@ -230,7 +230,11 @@ export class Table {
   }
 
   sit(userId: string, name: string, seatNo: number, buyIn: number, avatarUrl: string | null = null): void {
-    if (this.handInProgress()) throw new Error("wait for the hand to finish before sitting");
+    // Sitting mid-hand is fine: an empty seat is never part of the in-progress
+    // hand (seats only leave between hands), so the new player joins as an idle
+    // seat, watches the current hand play out, and is dealt in on the next one
+    // (`eligible()` picks them up). Top-up / leave stay blocked mid-hand — those
+    // touch a seat that may be live in the current hand.
     if (seatNo < 0 || seatNo >= this.config.maxSeats) throw new Error("invalid seat");
     if (this.seats.has(seatNo)) throw new Error("seat taken");
     if (this.byUser.has(userId)) throw new Error("already seated");
