@@ -81,7 +81,7 @@ No check/fold pre-select, no auto-check-when-free, no "call any". With bots paci
 move plus beats, pre-select would erase most perceived waiting. Guests (non-hosts) also get no
 "waiting for host to deal" line between hands with auto-deal off (`components.tsx:909-947`).
 
-### 7. Money amounts read as garbage — OBSERVED
+### 7. Money amounts read as garbage — ✅ MOSTLY FIXED 2026-07-03 (bot raises snap to BB multiples — verified "RAISE $126"; buy-in presets still show cents)
 Bots bet cent-precision amounts: a bot raised to **$53.31**, min-raise then reads
 "Raise to $104.62"; buy-in presets show $94/$146. For a $1/$2 game everything should snap to
 whole dollars (bot policy sizing + preset rounding). It makes every decision harder to parse.
@@ -149,13 +149,13 @@ no negative stacks.
 (`table.ts:613`). Breaks the settle screen and leaks user UUIDs to every client, violating the
 "no userId leaves the server" invariant.
 
-### S3. MAJOR — no invite gate: any Google account on earth can sign up, see all tables, and sit
-`auth/service.ts:86-103` + `connection.ts:137-166`. Verify whether the oauth2-proxy still fronts
-`kig.leveragedxlabs.com`; if not, add an email allowlist or invite requirement.
+### S3. MAJOR — no invite gate: any Google account on earth can sign up, see all tables, and sit — ✅ MECHANISM ADDED 2026-07-03
+(`ALLOWED_GOOGLE_EMAILS` env var rejects non-listed Google accounts before signup; unset = open.
+**Not yet armed in prod** — add the list to `kig.env` on the Mini to turn it on.)
 
-### S4. MAJOR — no WS rate limiting and no `maxPayload`
-`server.ts:57-59` rate-limits HTTP only; ws default frame limit is 100MiB. One chat message costs
-a full per-viewer re-serialization to every socket (~15× amplification for a flooder).
+### S4. MAJOR — no WS rate limiting and no `maxPayload` — ✅ FIXED 2026-07-03
+(per-connection token bucket, burst 30 / 15 per s, socket closed on sustained abuse; frames
+capped at 16 KiB. Verified live with a 300-frame blast.)
 
 ### S5. MAJOR — acting while paused drains the actor's entire time bank — ✅ FIXED 2026-07-03 (act() rejects while paused; resume re-arms fresh; test added)
 `table.ts:376-389` freezes the clock but `act()` has no paused guard and `chargeTimeBank`
