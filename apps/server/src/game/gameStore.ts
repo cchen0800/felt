@@ -39,6 +39,10 @@ export interface TableSnapshot {
    *  for legacy rows; on load the store fills it from the row's updated_at. */
   updatedAt?: number;
   seats: SeatSnapshot[];
+  /** Display identity for players who LEFT but remain in the ledger, keyed by
+   *  userId — so settle-up survives a restart without leaking raw ids as names.
+   *  Optional for legacy rows (they fall back to the old userId display). */
+  departed?: Record<string, { name: string; avatarUrl: string | null }>;
   ledger: LedgerEntry[];
 }
 
@@ -69,6 +73,9 @@ const cloneSnapshot = (s: TableSnapshot): TableSnapshot => ({
   ...s,
   config: { ...s.config },
   seats: s.seats.map((x) => ({ ...x })),
+  departed: s.departed
+    ? Object.fromEntries(Object.entries(s.departed).map(([k, v]) => [k, { ...v }]))
+    : undefined,
   ledger: s.ledger.map((x) => ({ ...x })),
 });
 

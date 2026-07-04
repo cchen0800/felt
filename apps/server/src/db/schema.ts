@@ -107,6 +107,9 @@ export const gameTables = pgTable("game_tables", {
   biggestPot: bigint("biggest_pot", { mode: "bigint" }), // largest pot this session (chips=cents)
   autoDeal: boolean("auto_deal").notNull().default(false), // host's auto-deal preference
   paused: boolean("paused").notNull().default(false), // table paused by the host
+  /** Display identity of players who left but remain in the ledger:
+   *  Record<userId, { name, avatarUrl }> — settle-up labels survive a restart. */
+  departed: jsonb("departed"),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

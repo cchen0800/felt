@@ -23,8 +23,12 @@ const BOT_MIN_DELAY_MS = 1600;
 const BOT_MAX_DELAY_MS = 3400;
 
 /** How long the table waits after a hand completes before auto-dealing the next
- *  one (when the host has auto-deal on) — long enough to read the result. */
+ *  one (when the host has auto-deal on) — long enough to read the result. A
+ *  contested showdown gets longer: clients choreograph the run-out street by
+ *  street, reveal the hands, then slide the pot and count the winner's stack up
+ *  (~6.5s end to end) — dealing at 4s would stomp the payoff moment. */
 const AUTO_DEAL_DELAY_MS = 4000;
+const AUTO_DEAL_SHOWDOWN_DELAY_MS = 7000;
 
 /** How many recent chat lines a table keeps (and sends in each view). */
 const CHAT_MAX = 60;
@@ -401,7 +405,12 @@ export class Table {
     if (!this.autoDeal || this.paused) return;
     if (this.handInProgress() || this.sessionEnded()) return;
     if (this.eligible().length < 2) return;
-    this.autoDealTimer = this.clock.schedule(AUTO_DEAL_DELAY_MS, () => {
+    // A contested showdown needs the longer beat (see the constants above).
+    const contested =
+      this.hand !== null &&
+      this.hand.street === "complete" &&
+      this.hand.players.filter((p) => p.status !== "folded").length > 1;
+    this.autoDealTimer = this.clock.schedule(contested ? AUTO_DEAL_SHOWDOWN_DELAY_MS : AUTO_DEAL_DELAY_MS, () => {
       this.autoDealTimer = null;
       // Re-check every guard at fire time — the table may have paused, emptied,
       // or already started a hand during the delay.
@@ -463,6 +472,10 @@ export class Table {
 
   act(userId: string, action: Action): void {
     if (!this.hand || this.hand.street === "complete") throw new Error("no active hand");
+    // Paused means PAUSED: the clock is frozen, and so is the action. Without
+    // this, acting mid-pause would also bill the whole pause against the actor's
+    // time bank (chargeTimeBank measures wall-clock since turnStartedAt).
+    if (this.paused) throw new Error("the table is paused");
     const seatNo = this.byUser.get(userId);
     if (seatNo === undefined) throw new Error("not seated");
     if (this.hand.toAct !== seatNo) throw new Error("not your turn");
@@ -669,6 +682,14 @@ export class Table {
       seats: [...this.seats.values()]
         .sort((a, b) => a.seatNo - b.seatNo)
         .map((s) => ({ seatNo: s.seatNo, userId: s.userId, name: s.name, avatarUrl: s.avatarUrl, stack: s.stack })),
+      // Names/avatars of players who have LEFT but remain in the ledger. Without
+      // these, a restart would leave settle-up labelling departed players by raw
+      // userId — broken display AND a leak of ids that never cross the wire.
+      departed: Object.fromEntries(
+        [...this.names]
+          .filter(([userId]) => !this.byUser.has(userId))
+          .map(([userId, name]) => [userId, { name, avatarUrl: this.avatarUrls.get(userId) ?? null }]),
+      ),
       ledger: this.ledger.all().map((e) => ({ ...e })),
     };
   }
@@ -696,6 +717,14 @@ export class Table {
       t.names.set(s.userId, s.name);
       t.avatarUrls.set(s.userId, avatarUrl);
       t.bankMs.set(s.userId, snap.config.timeBankMs);
+    }
+    // Departed-but-in-the-ledger players keep their display identity (legacy
+    // snapshots without the field just fall back to userId as before).
+    for (const [userId, d] of Object.entries(snap.departed ?? {})) {
+      if (!t.names.has(userId)) {
+        t.names.set(userId, d.name);
+        t.avatarUrls.set(userId, d.avatarUrl);
+      }
     }
     t.ledger = SessionLedger.fromEntries(snap.ledger);
     return t;
@@ -921,7 +950,12 @@ export class TableRegistry {
    */
   sweepIdle(maxIdleMs: number): string[] {
     const cutoff = this.clock.now() - maxIdleMs;
-    const stale = [...this.tables.values()].filter((t) => t.lastActivity() < cutoff).map((t) => t.id);
+    // A paused table is deliberately dormant ("pause overnight, settle tomorrow")
+    // — it generates no activity BY DESIGN, so sweeping it would erase a live
+    // session's ledger. Paused tables wait for the host, however long that takes.
+    const stale = [...this.tables.values()]
+      .filter((t) => !t.paused && t.lastActivity() < cutoff)
+      .map((t) => t.id);
     for (const id of stale) this.remove(id);
     return stale;
   }

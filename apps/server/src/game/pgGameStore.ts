@@ -31,6 +31,7 @@ export class PgGameStore implements GameStore {
           biggestPot: snap.biggestPot,
           autoDeal: snap.autoDeal ?? false,
           paused: snap.paused ?? false,
+          departed: snap.departed ?? {},
           updatedAt: new Date(),
         })
         .onConflictDoUpdate({
@@ -45,6 +46,7 @@ export class PgGameStore implements GameStore {
             biggestPot: snap.biggestPot,
             autoDeal: snap.autoDeal ?? false,
             paused: snap.paused ?? false,
+            departed: snap.departed ?? {},
             updatedAt: new Date(),
           },
         });
@@ -121,6 +123,7 @@ export class PgGameStore implements GameStore {
         biggestPot: t.biggestPot ?? undefined,
         autoDeal: t.autoDeal ?? false,
         paused: t.paused ?? false,
+        departed: (t.departed as TableSnapshot["departed"]) ?? undefined,
         updatedAt: t.updatedAt ? t.updatedAt.getTime() : undefined, // epoch ms; seeds idle-close clock on boot
         seats: seats.map((s) => ({ seatNo: s.seatNo, userId: s.userId, name: s.name, avatarUrl: s.avatarUrl ?? null, stack: s.stack })),
         ledger: ledger.map<LedgerEntry>((e) => ({

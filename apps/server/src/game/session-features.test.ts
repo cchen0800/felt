@@ -232,6 +232,60 @@ describe("table chat", () => {
   });
 });
 
+describe("audit fixes: pause × act, paused sweep, showdown auto-deal pacing", () => {
+  it("rejects actions while paused, and the pause never drains the actor's time bank", () => {
+    const clock = new ManualClock();
+    const t = seat3(clock);
+    t.startHand("u0", deckWith([]));
+    t.setPaused("u0", true);
+    clock.advance(300_000); // a long dinner break
+    expect(() => t.act("u0", { kind: "call" })).toThrow(/paused/);
+    t.setPaused("u0", false); // resume re-arms with a fresh grant
+    clock.advance(1000);
+    t.act("u0", { kind: "call" }); // 1s into a 20s grant — the pause cost nothing
+    expect(t.timeBankOf("u0")).toBe(30_000);
+  });
+
+  it("the idle sweep never deletes a paused table (pause overnight, settle tomorrow)", () => {
+    const clock = new ManualClock();
+    const reg = new TableRegistry(new InMemoryGameStore(), clock);
+    const t = reg.getOrCreate("A");
+    t.sit("u0", "Alice", 0, 100);
+    t.setPaused("u0", true);
+    clock.advance(100 * 60 * 60 * 1000); // far past any TTL
+    expect(reg.sweepIdle(3 * 60 * 60 * 1000)).toEqual([]);
+    expect(reg.get("A")).toBeDefined();
+    t.setPaused("u0", false); // resumed (touches activity) — normal aging applies again
+    clock.advance(4 * 60 * 60 * 1000);
+    expect(reg.sweepIdle(3 * 60 * 60 * 1000)).toEqual(["A"]);
+  });
+
+  it("waits longer before auto-dealing after a contested showdown (payoff choreography)", () => {
+    const clock = new ManualClock();
+    const t = seat3(clock);
+    t.setAutoDeal("u0", true);
+    playShowdown(t); // 3 players check it down → contested showdown
+    expect(t.handNo).toBe(1);
+    clock.advance(4001);
+    expect(t.handNo).toBe(1); // 4s would stomp the run-out/award animation
+    clock.advance(3000);
+    expect(t.handNo).toBe(2); // dealt on the 7s showdown beat
+  });
+
+  it("keeps departed players' display names through snapshot → restore", () => {
+    const clock = new ManualClock();
+    const t = seat3(clock);
+    playShowdown(t);
+    t.leave("u2"); // Cara cashes out — she stays in the ledger
+    const restored = Table.restore(t.snapshot(), clock);
+    const names = restored
+      .settleView("u0")
+      .players.map((p) => p.name)
+      .sort();
+    expect(names).toEqual(["Alice", "Bob", "Cara"]); // no raw userId shown (or leaked)
+  });
+});
+
 describe("closing a table cancels its pending timers (no resurrection)", () => {
   it("a queued auto-deal never fires (or re-persists) after the table is removed", async () => {
     const clock = new ManualClock();
