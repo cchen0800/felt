@@ -498,6 +498,120 @@ function FeltCenter({ view, desktop, anchors, potFy, size }: { view: TableView; 
   );
 }
 
+// ---------------- seat chat / reaction bubbles ----------------
+
+type SeatChat = TableView["chat"][number];
+
+/**
+ * The newest chat/emoji per seat, auto-expiring — this drives the little bubbles that
+ * pop from each player's pod. Monotonic on message id: a newer message replaces that
+ * seat's bubble and the tracker never rewinds, so it's immune to choreography frames
+ * replaying an older `view.chat`. Messages already present when you join don't pop
+ * (no retroactive bursts of history).
+ */
+function useSeatBubbles(chat: SeatChat[]): Map<number, SeatChat> {
+  const [active, setActive] = useState<Map<number, SeatChat>>(() => new Map());
+  const seen = useRef<number | null>(null);
+  const timers = useRef<Map<number, ReturnType<typeof setTimeout>>>(new Map());
+  useEffect(() => () => timers.current.forEach((t) => clearTimeout(t)), []);
+  useEffect(() => {
+    const maxId = chat.reduce((mx, m) => Math.max(mx, m.id), seen.current ?? -1);
+    if (seen.current === null) {
+      seen.current = maxId; // first mount: adopt history silently, pop only what arrives next
+      return;
+    }
+    const since = seen.current;
+    seen.current = maxId;
+    const fresh = chat.filter((m) => m.id > since && m.seatNo !== null);
+    if (fresh.length === 0) return;
+    setActive((prev) => {
+      const next = new Map(prev);
+      for (const m of fresh) {
+        const seat = m.seatNo!;
+        next.set(seat, m);
+        clearTimeout(timers.current.get(seat));
+        timers.current.set(
+          seat,
+          setTimeout(() => {
+            setActive((p) => {
+              if (p.get(seat)?.id !== m.id) return p; // a newer bubble already took over
+              const n = new Map(p);
+              n.delete(seat);
+              return n;
+            });
+            timers.current.delete(seat);
+          }, m.kind === "emoji" ? 4000 : 6000),
+        );
+      }
+      return next;
+    });
+  }, [chat]);
+  return active;
+}
+
+/**
+ * A transient chat line or emoji reaction, popping UP from just above a seat's pod. It's
+ * placed in a table-wide overlay at an ALREADY-CLAMPED pixel point (x = bottom-centre,
+ * y = its baseline), so it always sits above the player yet never runs off the top or
+ * side edges — pods sit tight to the rim and a per-pod bubble would clip there. Kept small.
+ */
+function SeatBubble({ m, x, y, width, desktop }: { m: SeatChat; x: number; y: number; width: number; desktop: boolean }) {
+  const emoji = m.kind === "emoji";
+  // Outer element owns positioning with a STATIC transform (framer would otherwise
+  // clobber a CSS translate the moment it animates scale/y on the same node, un-centering
+  // the bubble). It only fades; the inner node does the scale-in/rise pop.
+  return (
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: 0.18 }}
+      style={{ position: "absolute", left: x, top: y, width, transform: "translate(-50%,-100%)", transformOrigin: "bottom center", zIndex: 30, pointerEvents: "none" }}
+    >
+      <motion.div
+        initial={{ scale: 0.4, y: 10 }}
+        animate={{ scale: 1, y: 0 }}
+        exit={{ scale: 0.7, y: -6 }}
+        transition={snappy}
+        style={{ display: "flex", flexDirection: "column", alignItems: "center", transformOrigin: "bottom center" }}
+      >
+        {emoji ? (
+          <span style={{ fontSize: desktop ? 36 : 30, lineHeight: 1, filter: "drop-shadow(0 3px 7px rgba(0,0,0,.55))" }}>{m.text}</span>
+        ) : (
+          <>
+            <div style={{ maxWidth: "100%", padding: "6px 11px", borderRadius: 13, background: "var(--f-elevated)", border: "1px solid var(--f-surface-border)", color: "var(--f-ink)", fontSize: 12.5, fontWeight: 600, lineHeight: 1.3, whiteSpace: "pre-wrap", wordBreak: "break-word", textAlign: "center", boxShadow: "0 8px 22px rgba(0,0,0,.45)" }}>
+              {m.text}
+            </div>
+            <div style={{ width: 8, height: 8, marginTop: -4, background: "var(--f-elevated)", borderRight: "1px solid var(--f-surface-border)", borderBottom: "1px solid var(--f-surface-border)", transform: "rotate(45deg)" }} />
+          </>
+        )}
+      </motion.div>
+    </motion.div>
+  );
+}
+
+/** Places each active seat bubble in the table overlay, clamped to stay fully on-table.
+ *  `size` is the measured table layer in px; anchors give each seat's fractional centre. */
+function SeatBubbleLayer({ bubbles, anchors, size, desktop }: { bubbles: Map<number, SeatChat>; anchors: SeatAnchor[]; size: { w: number; h: number }; desktop: boolean }) {
+  if (size.w === 0) return null;
+  const width = desktop ? 196 : 132;
+  const pad = 8;
+  const half = width / 2;
+  const lift = desktop ? 58 : 38; // clear the avatar/cards: sit the bubble above them
+  const minY = pad + (desktop ? 60 : 48); // keep the top of an upward bubble on-table
+  return (
+    <AnimatePresence>
+      {[...bubbles.values()].map((m) => {
+        const a = anchors.find((an) => an.seatNo === m.seatNo);
+        if (!a) return null;
+        const x = Math.max(pad + half, Math.min(size.w - pad - half, a.fx * size.w));
+        const y = Math.max(minY, a.fy * size.h - lift);
+        return <SeatBubble key={`${m.seatNo}:${m.id}`} m={m} x={x} y={y} width={width} desktop={desktop} />;
+      })}
+    </AnimatePresence>
+  );
+}
+
 export function SeatPod({ s, deadlineTs, serverNow, won, dealIndex = 0, desktop = false }: { s: SeatView; deadlineTs?: number | null; serverNow?: number; won?: number; dealIndex?: number; desktop?: boolean }) {
   const acting = s.isToAct;
   const winner = (won ?? 0) > 0;
@@ -683,6 +797,8 @@ export function OvalTable({ view, desktop = false }: { view: TableView; desktop?
   // When the hero's bet-sizing tray is open it pops up over this bottom-center
   // area; fade the hero's cards + nameplate so they don't collide with it.
   const betTray = useStore((s) => s.betTray);
+  // Chat/emoji pop-ups, anchored to each seat's pod (see useSeatBubbles / SeatBubbleLayer).
+  const bubbles = useSeatBubbles(view.chat ?? []);
 
   // Measure the table layer in pixels so the chip-sweep can animate from each
   // seat's felt position into the pot (the resting chips are placed with %, but
@@ -810,6 +926,9 @@ export function OvalTable({ view, desktop = false }: { view: TableView; desktop?
             </div>
           </motion.div>
         )}
+
+        {/* Chat/emoji pop-ups — drawn last so they float above every pod. */}
+        <SeatBubbleLayer bubbles={bubbles} anchors={anchors} size={size} desktop={desktop} />
       </div>
     </div>
   );
@@ -2848,50 +2967,31 @@ export function HostControls({ view, desktop = false, onSettle }: { view: TableV
   );
 }
 
-// ---------------- table chat ----------------
+// ---------------- table chat composer ----------------
 
-/** One chat line — your own messages right-aligned in an accent bubble. */
-function ChatBubble({ m }: { m: TableView["chat"][number] }) {
-  const mine = m.isYou;
-  return (
-    <div style={{ display: "flex", flexDirection: "column", alignItems: mine ? "flex-end" : "flex-start", gap: 2 }}>
-      <span style={{ display: "flex", alignItems: "center", gap: 5, fontSize: 10.5, fontWeight: 700, color: mine ? "var(--f-accent)" : "var(--f-muted)", padding: "0 6px" }}>
-        {!mine && <Avatar name={m.name} url={m.avatarUrl} size={16} />}
-        {mine ? "You" : m.name}
-      </span>
-      <div style={{ maxWidth: "82%", padding: "8px 12px", borderRadius: mine ? "14px 14px 4px 14px" : "14px 14px 14px 4px", background: mine ? "var(--f-accent)" : "var(--f-surface)", color: mine ? "var(--f-accent-ink)" : "var(--f-ink)", border: mine ? "none" : "1px solid var(--f-surface-border)", fontSize: 14, lineHeight: 1.35, wordBreak: "break-word", whiteSpace: "pre-wrap" }}>
-        {m.text}
-      </div>
-    </div>
-  );
-}
+/** Quick one-tap reactions. Kept to a tidy 2×4 grid. */
+const REACTIONS = ["👍", "❤️", "😂", "😮", "🔥", "😭", "🙌", "🤡"];
 
 /**
- * Table chat: a floating toggle (top-right, with an unread badge) opening a
- * message panel — a bottom sheet on mobile, a right drawer on desktop. Messages
- * ride the table view broadcast (view.chat), so there's no separate socket state.
+ * The chat/emoji composer — a floating trigger (top-right) opening a compact popover:
+ * a row of one-tap emoji reactions plus a short text field. There's no message list
+ * anymore; every post pops as a transient bubble from the sender's own pod on the table
+ * (see useSeatBubbles / SeatBubble). Posts ride the normal view broadcast (view.chat).
  */
-export function TableChat({ view, desktop = false }: { view: TableView; desktop?: boolean }) {
-  const messages = view.chat ?? [];
+export function TableChat() {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
-  const [seen, setSeen] = useState(messages.length);
-  const listRef = useRef<HTMLDivElement>(null);
-  const unread = open ? 0 : Math.max(0, messages.length - seen);
 
-  // Catch "seen" up while open, and keep the list pinned to the newest message.
-  useEffect(() => {
-    if (open) setSeen(messages.length);
-  }, [open, messages.length]);
-  useEffect(() => {
-    if (open && listRef.current) listRef.current.scrollTop = listRef.current.scrollHeight;
-  }, [open, messages.length]);
-
-  const send = () => {
+  const sendText = () => {
     const t = text.trim();
     if (!t) return;
-    sendChat(t);
+    sendChat(t, "text");
     setText("");
+    setOpen(false);
+  };
+  const react = (emoji: string) => {
+    sendChat(emoji, "emoji");
+    setOpen(false);
   };
 
   return (
@@ -2899,62 +2999,41 @@ export function TableChat({ view, desktop = false }: { view: TableView; desktop?
       <motion.button
         whileTap={tap}
         onClick={() => setOpen((o) => !o)}
-        aria-label="Table chat"
+        aria-label="Chat and reactions"
         style={{ position: "absolute", top: "calc(58px + env(safe-area-inset-top))", right: 14, zIndex: 7, width: 40, height: 40, borderRadius: 99, background: open ? "var(--f-accent)" : "var(--f-surface)", border: open ? "none" : "1px solid var(--f-surface-border)", color: open ? "var(--f-accent-ink)" : "var(--f-ink)", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 17, boxShadow: "0 4px 14px rgba(0,0,0,.35)" }}
       >
         💬
-        {unread > 0 && (
-          <span style={{ position: "absolute", top: -4, right: -4, minWidth: 18, height: 18, padding: "0 4px", borderRadius: 99, background: "var(--f-down)", color: "#fff", fontSize: 10, fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "center", border: "2px solid var(--f-elevated)" }}>
-            {unread > 9 ? "9+" : unread}
-          </span>
-        )}
       </motion.button>
 
       <AnimatePresence>
         {open && (
           <>
-            <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={() => setOpen(false)} style={{ position: "absolute", inset: 0, zIndex: 8, background: "rgba(0,0,0,.4)" }} />
+            <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={() => setOpen(false)} style={{ position: "absolute", inset: 0, zIndex: 8 }} />
             <motion.div
-              initial={desktop ? { opacity: 0, x: 24 } : { y: "100%" }}
-              animate={desktop ? { opacity: 1, x: 0 } : { y: 0 }}
-              exit={desktop ? { opacity: 0, x: 24 } : { y: "100%" }}
+              initial={{ opacity: 0, scale: 0.9, y: -8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.9, y: -8 }}
               transition={snappy}
-              style={{
-                position: "absolute",
-                zIndex: 9,
-                display: "flex",
-                flexDirection: "column",
-                background: "var(--f-elevated)",
-                border: "1px solid var(--f-surface-border)",
-                boxShadow: "0 -18px 46px rgba(0,0,0,.45)",
-                ...(desktop
-                  ? { top: 0, right: 0, bottom: 0, width: 340 }
-                  : { left: 0, right: 0, bottom: 0, height: "62%", borderRadius: "20px 20px 0 0" }),
-              }}
+              style={{ position: "absolute", top: "calc(104px + env(safe-area-inset-top))", right: 14, zIndex: 9, transformOrigin: "top right", width: 264, background: "var(--f-elevated)", border: "1px solid var(--f-surface-border)", borderRadius: 16, boxShadow: "0 18px 46px rgba(0,0,0,.5)", padding: 12, display: "flex", flexDirection: "column", gap: 10 }}
             >
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "14px 16px", borderBottom: "1px solid var(--f-surface-border)", flex: "none" }}>
-                <span style={{ fontSize: 15, fontWeight: 800, letterSpacing: -0.2 }}>Table chat</span>
-                <motion.button whileTap={tap} onClick={() => setOpen(false)} aria-label="Close chat" style={{ background: "none", border: "none", color: "var(--f-muted)", fontSize: 22, lineHeight: 1, cursor: "pointer", padding: "2px 6px" }}>
-                  ×
-                </motion.button>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 6 }}>
+                {REACTIONS.map((e) => (
+                  <motion.button key={e} whileTap={tap} onClick={() => react(e)} aria-label={`React ${e}`} style={{ fontSize: 24, lineHeight: 1, padding: "8px 0", borderRadius: 12, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", cursor: "pointer" }}>
+                    {e}
+                  </motion.button>
+                ))}
               </div>
-              <div ref={listRef} style={{ flex: 1, overflowY: "auto", padding: "12px 14px", display: "flex", flexDirection: "column", gap: 8 }}>
-                {messages.length === 0 ? (
-                  <div style={{ margin: "auto", color: "var(--f-faint)", fontSize: 13, textAlign: "center" }}>No messages yet — say hi 👋</div>
-                ) : (
-                  messages.map((m) => <ChatBubble key={m.id} m={m} />)
-                )}
-              </div>
-              <div style={{ display: "flex", gap: 8, padding: "12px 14px calc(14px + env(safe-area-inset-bottom))", borderTop: "1px solid var(--f-surface-border)", flex: "none" }}>
+              <div style={{ display: "flex", gap: 8 }}>
                 <input
                   value={text}
                   onChange={(e) => setText(e.target.value)}
-                  onKeyDown={(e) => e.key === "Enter" && send()}
-                  placeholder="Message the table…"
+                  onKeyDown={(e) => e.key === "Enter" && sendText()}
+                  placeholder="Say something…"
                   maxLength={280}
-                  style={{ flex: 1, minWidth: 0, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 12, color: "var(--f-ink)", padding: "11px 13px", fontSize: 14, outline: "none" }}
+                  autoFocus
+                  style={{ flex: 1, minWidth: 0, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 12, color: "var(--f-ink)", padding: "10px 12px", fontSize: 14, outline: "none" }}
                 />
-                <motion.button whileTap={text.trim() ? tap : undefined} onClick={send} disabled={!text.trim()} aria-label="Send message" style={{ flex: "none", padding: "0 16px", borderRadius: 12, border: "none", background: "var(--f-primary)", color: "var(--f-primary-ink)", fontWeight: 700, fontSize: 14, cursor: text.trim() ? "pointer" : "default", opacity: text.trim() ? 1 : 0.5, boxShadow: "var(--f-primary-shadow)" }}>
+                <motion.button whileTap={text.trim() ? tap : undefined} onClick={sendText} disabled={!text.trim()} aria-label="Send message" style={{ flex: "none", padding: "0 14px", borderRadius: 12, border: "none", background: "var(--f-primary)", color: "var(--f-primary-ink)", fontWeight: 700, fontSize: 14, cursor: text.trim() ? "pointer" : "default", opacity: text.trim() ? 1 : 0.5, boxShadow: "var(--f-primary-shadow)" }}>
                   Send
                 </motion.button>
               </div>

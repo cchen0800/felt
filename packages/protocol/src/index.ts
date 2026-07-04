@@ -59,8 +59,9 @@ export const ClientMsg = z.discriminatedUnion("t", [
    *  from the session cookie — never sent by the client (no impersonation). */
   z.object({ t: z.literal("join"), tableId: z.string().min(1).max(64) }),
   z.object({ t: z.literal("sit"), seatNo: z.number().int().min(0).max(8), buyIn: z.number().int().positive() }),
-  /** Post a message to the table's chat (any joined player, seated or watching). */
-  z.object({ t: z.literal("chat"), text: z.string().trim().min(1).max(280) }),
+  /** Post to the table's chat — a typed line (`kind:"text"`, default) or a one-tap
+   *  emoji reaction (`kind:"emoji"`). Any joined player, seated or watching. */
+  z.object({ t: z.literal("chat"), text: z.string().trim().min(1).max(280), kind: z.enum(["text", "emoji"]).optional() }),
   z.object({ t: z.literal("topUp"), amount: z.number().int().positive().max(1_000_000) }),
   z.object({ t: z.literal("leave") }),
   z.object({ t: z.literal("startHand") }),
@@ -171,6 +172,11 @@ export const ChatMessage = z.object({
   name: z.string(),
   avatarUrl: z.string().nullable(),
   text: z.string(),
+  /** "emoji" = a one-tap reaction (rendered as a big floating glyph); "text" = a typed line. */
+  kind: z.enum(["text", "emoji"]),
+  /** The sender's seat when they posted — so the client can pop the bubble from their pod.
+   *  null if they were watching (unseated), in which case it simply doesn't surface on a seat. */
+  seatNo: z.number().nullable(),
   ts: z.number(),
   isYou: z.boolean(),
 });

@@ -249,7 +249,7 @@ export function joinTable(tableId: string, watch = false) {
 }
 
 export const sit = (seatNo: number, buyIn: number) => send({ t: "sit", seatNo, buyIn });
-export const sendChat = (text: string) => send({ t: "chat", text });
+export const sendChat = (text: string, kind: "text" | "emoji" = "text") => send({ t: "chat", text, kind });
 export const topUp = (amount: number) => send({ t: "topUp", amount });
 // Leaving the table drops you back to the lobby, not the buy-in/seat-picker
 // screen (which is where a seatless view would otherwise land you).

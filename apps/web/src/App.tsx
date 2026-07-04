@@ -168,7 +168,7 @@ function AppShell({
         </motion.div>
       </div>
       {/* Table chat overlays the table (seated or watching) — not the lobby or a sub-screen. */}
-      {view && !inLobby && !subScreen && (seated || watching) && <TableChat view={view} desktop={desktop} />}
+      {view && !inLobby && !subScreen && (seated || watching) && <TableChat />}
     </motion.div>
   );
 }

@@ -123,7 +123,7 @@ export class Table {
   private onChange: () => void = () => {};
 
   // --- table chat (ephemeral ring buffer; never persisted) ---
-  private chat: { id: number; userId: string; name: string; avatarUrl: string | null; text: string; ts: number }[] = [];
+  private chat: { id: number; userId: string; name: string; avatarUrl: string | null; text: string; kind: "text" | "emoji"; seatNo: number | null; ts: number }[] = [];
   private chatSeq = 0;
 
   // --- durability hooks (wired by the registry to a GameStore) ---
@@ -663,17 +663,19 @@ export class Table {
   // An ephemeral ring buffer (last CHAT_MAX). Never persisted — chat is throwaway,
   // and it rides the normal view broadcast, so a post is just another table change.
 
-  /** Append a chat line from any joined player (seated or watching). */
-  postChat(userId: string, name: string, text: string, avatarUrl: string | null = null): void {
+  /** Append a chat line (or emoji reaction) from any joined player (seated or watching).
+   *  The sender's current seat is snapshotted so the client can pop the bubble from their pod. */
+  postChat(userId: string, name: string, text: string, avatarUrl: string | null = null, kind: "text" | "emoji" = "text"): void {
     const clean = text.trim().slice(0, 280);
     if (!clean) return;
-    this.chat.push({ id: this.chatSeq++, userId, name, avatarUrl, text: clean, ts: this.clock.now() });
+    const seatNo = this.byUser.get(userId) ?? null;
+    this.chat.push({ id: this.chatSeq++, userId, name, avatarUrl, text: clean, kind, seatNo, ts: this.clock.now() });
     if (this.chat.length > CHAT_MAX) this.chat.splice(0, this.chat.length - CHAT_MAX);
   }
 
-  /** Chat for a viewer — display name + avatar + text, `isYou` computed for them. */
+  /** Chat for a viewer — display name + avatar + text + kind + sender seat, `isYou` per-viewer. */
   private chatViewFor(userId: string) {
-    return this.chat.map((m) => ({ id: m.id, name: m.name, avatarUrl: m.avatarUrl, text: m.text, ts: m.ts, isYou: m.userId === userId }));
+    return this.chat.map((m) => ({ id: m.id, name: m.name, avatarUrl: m.avatarUrl, text: m.text, kind: m.kind, seatNo: m.seatNo, ts: m.ts, isYou: m.userId === userId }));
   }
 
   /**
