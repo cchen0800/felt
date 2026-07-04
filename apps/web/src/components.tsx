@@ -3,6 +3,7 @@ import { AnimatePresence, animate, motion, useAnimationControls, useMotionValue,
 import { BOT_STYLE_META, type BotStyle, type LobbyTableView, type SeatView, type TableView } from "@kig/protocol";
 import { act, addBot, createTable, deleteTable, joinTable, lastHand, leave, removeBot, sendChat, setActionTime, setAutoDeal, setPaused, sit, startHand, topUp } from "./socket";
 import { claimUsername, logout, uploadAvatar } from "./api";
+import { PlaceholderAvatar } from "./avatars";
 import { useStore } from "./store";
 import { betTrayRowV, betTrayV, dockV, ease, itemV, quick, smooth, snappy, soft, staggerV, tap } from "./motion";
 import { THEMES, type ThemeId } from "./themes";
@@ -235,7 +236,7 @@ function HostBadge({ big = false }: { big?: boolean }) {
  *  popped over the seat so every move reads at a glance — the choreography shows
  *  it on the "action landed" beat before the spotlight moves on. */
 const ACTION_LABEL: Record<string, string> = { fold: "Fold", check: "Check", call: "Call", bet: "Bet", raise: "Raise", allin: "All In" };
-function ActionBadge({ action, desktop = false }: { action: SeatView["lastAction"]; desktop?: boolean }) {
+function ActionBadge({ action, desktop = false, hideAmount = false }: { action: SeatView["lastAction"]; desktop?: boolean; hideAmount?: boolean }) {
   if (!action) return null;
   const aggressive = action.kind === "bet" || action.kind === "raise" || action.kind === "allin";
   return (
@@ -259,9 +260,11 @@ function ActionBadge({ action, desktop = false }: { action: SeatView["lastAction
       }}
     >
       {/* Aggressive moves carry their size — "RAISE" alone makes everyone re-scan
-          the felt for the chip pill to price the call. */}
+          the felt for the chip pill to price the call. The hero is the exception
+          (`hideAmount`): their own committed chip sits right beside this badge, so
+          repeating the number there just reads as a duplicate. */}
       {ACTION_LABEL[action.kind]}
-      {aggressive && action.amount > 0 ? ` ${usd(action.amount)}` : ""}
+      {aggressive && !hideAmount && action.amount > 0 ? ` ${usd(action.amount)}` : ""}
     </motion.span>
   );
 }
@@ -931,7 +934,7 @@ export function OvalTable({ view, desktop = false }: { view: TableView; desktop?
                 {hero.handRank}
               </div>
             )}
-            {hero.lastAction && heroWon <= 0 && <ActionBadge action={hero.lastAction} desktop={desktop} />}
+            {hero.lastAction && heroWon <= 0 && <ActionBadge action={hero.lastAction} desktop={desktop} hideAmount />}
             {/* Avatar broken out into its own bigger, ringed circle that sits on the
                 pill's left edge — the player's face is the anchor of their seat. */}
             <div style={{ display: "flex", alignItems: "center", maxWidth: desktop ? undefined : "calc(100vw - 16px)" }}>
@@ -1080,18 +1083,15 @@ export function Dock({ view, onSettle, onSummary, desktop = false }: { view: Tab
           })
           .join("   ·   ")
       : "Hand complete";
-    const hostName = view.seats.find((s) => s.isHost)?.name;
-    // The between-hands action: deal / see-results, or a passive "waiting…" note.
+    // The between-hands action: any seated player can deal (not host-only) so the
+    // table never stalls; else see-results or a "need 2 players" note. When auto-deal
+    // is on the next hand comes on its own, but the button still lets you skip the wait.
     const betweenAction = view.sessionEnded ? (
       <PrimaryBtn pill label="See results →" onClick={() => onSummary?.()} />
-    ) : view.isHost ? (
-      dealable ? (
-        <PrimaryBtn pill label={view.lastCall ? "Deal last hand" : "Deal next hand"} onClick={() => startHand()} />
-      ) : (
-        <span style={{ fontSize: 13, color: "var(--f-faint)" }}>Need 2 players with chips to deal.</span>
-      )
+    ) : dealable ? (
+      <PrimaryBtn pill label={view.lastCall ? "Deal last hand" : view.autoDeal ? "Deal now" : "Deal next hand"} onClick={() => startHand()} />
     ) : (
-      <span style={{ fontSize: 13, color: "var(--f-faint)" }}>{view.autoDeal ? "Next hand starting…" : `Waiting for ${hostName ?? "the host"} to deal…`}</span>
+      <span style={{ fontSize: 13, color: "var(--f-faint)" }}>Need 2 players with chips to deal.</span>
     );
     // Desktop: one centred row (winner note · action · seat controls) at the dock's
     // fixed height, so nothing stacks and the felt never shifts between hands.
@@ -1124,18 +1124,10 @@ export function Dock({ view, onSettle, onSummary, desktop = false }: { view: Tab
                 <div style={{ textAlign: "center", fontSize: 12, color: "var(--f-accent)", fontWeight: 700, letterSpacing: 0.5, marginBottom: 10 }}>THAT WAS THE LAST HAND</div>
                 <PrimaryBtn label="See results →" onClick={() => onSummary?.()} />
               </>
-            ) : view.isHost ? (
-              dealable ? (
-                <PrimaryBtn pill label={view.lastCall ? "Deal last hand" : "Deal next hand"} onClick={() => startHand()} />
-              ) : (
-                <div style={{ textAlign: "center", fontSize: 13, color: "var(--f-faint)", padding: "4px 0" }}>Need 2 players with chips to deal.</div>
-              )
+            ) : dealable ? (
+              <PrimaryBtn pill label={view.lastCall ? "Deal last hand" : view.autoDeal ? "Deal now" : "Deal next hand"} onClick={() => startHand()} />
             ) : (
-              // Guests get told what the wait is — the game's cadence shouldn't
-              // hinge on an invisible host action (audit finding 11).
-              <div style={{ textAlign: "center", fontSize: 13, color: "var(--f-faint)", padding: "4px 0" }}>
-                {view.autoDeal ? "Next hand starting…" : `Waiting for ${hostName ?? "the host"} to deal…`}
-              </div>
+              <div style={{ textAlign: "center", fontSize: 13, color: "var(--f-faint)", padding: "4px 0" }}>Need 2 players with chips to deal.</div>
             )}
             <SeatControls view={view} desktop={desktop} />
           </motion.div>
@@ -1156,7 +1148,9 @@ export function Dock({ view, onSettle, onSummary, desktop = false }: { view: Tab
       ? "You're in — dealt in next hand"
       : view.phase === "playing"
         ? "Waiting for other players…"
-        : "Waiting to start…";
+        : dealable
+          ? "Ready when you are" // a Deal button sits alongside — anyone can start it
+          : "Waiting for another player…";
     const preselectBtn = canPreselect && (
       <motion.button
         whileTap={tap}
@@ -1176,7 +1170,7 @@ export function Dock({ view, onSettle, onSummary, desktop = false }: { view: Tab
         {preselect === "checkfold" ? "✓ Check/Fold" : "Check/Fold"}
       </motion.button>
     );
-    const dealBtn = view.phase === "waiting" && view.isHost && view.seats.length >= 2 && !view.sessionEnded && (
+    const dealBtn = view.phase === "waiting" && dealable && !view.sessionEnded && (
       <PrimaryBtn pill label={view.lastCall ? "Deal last hand" : "Deal"} onClick={() => startHand()} />
     );
     // Desktop: one centred row at the dock's fixed height (no stacking → no felt shift).
@@ -1818,28 +1812,22 @@ export function RebuyOverlay({ view, desktop = false, onClose }: { view: TableVi
 
 // ---------------- lobby / home ----------------
 
-/** First initial for an avatar chip. */
-const initial = (name: string): string => (name.trim()[0] ?? "?").toUpperCase();
-
-/** A player's profile picture — the image when set, else an initials chip. Falls
- *  back to initials if the image fails to load. Used at the table, lobby, and chat. */
+/** A player's profile picture — the image when set, else a name-seeded placeholder
+ *  icon (never a letter). Falls back to the icon if the image fails to load. Used at
+ *  the table, lobby, and chat. */
 export function Avatar({ name, url, size = 34, ring }: { name: string; url?: string | null; size?: number; ring?: boolean }) {
   const [failed, setFailed] = useState(false);
-  const common: React.CSSProperties = {
-    width: size,
-    height: size,
-    borderRadius: 99,
-    flex: "none",
-    border: ring ? "2px solid var(--f-elevated)" : undefined,
-  };
   if (url && !failed) {
-    return <img src={url} alt="" onError={() => setFailed(true)} style={{ ...common, objectFit: "cover", background: "var(--f-avatar-bg)" }} />;
+    return (
+      <img
+        src={url}
+        alt=""
+        onError={() => setFailed(true)}
+        style={{ width: size, height: size, borderRadius: 99, flex: "none", border: ring ? "2px solid var(--f-elevated)" : undefined, objectFit: "cover", background: "var(--f-avatar-bg)" }}
+      />
+    );
   }
-  return (
-    <div style={{ ...common, background: "var(--f-avatar-bg)", color: "var(--f-avatar-ink)", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 700, fontSize: Math.round(size * 0.4) }}>
-      {initial(name)}
-    </div>
-  );
+  return <PlaceholderAvatar name={name} size={size} ring={ring} />;
 }
 
 /** Signed money for a net result (+$60 / −$30). Values are cents. */
@@ -2658,7 +2646,7 @@ function fmtClock(ms: number): string {
 function TransferRow({ t, paid, onToggle }: { t: { from: string; to: string; amount: number }; paid: boolean; onToggle: () => void }) {
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 10, padding: "13px 14px", borderRadius: 14, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", transition: "opacity .2s", opacity: paid ? 0.55 : 1 }}>
-      <div style={{ width: 30, height: 30, borderRadius: 999, background: "var(--f-avatar-bg)", color: "var(--f-avatar-ink)", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 700, fontSize: 12, flexShrink: 0 }}>{initial(t.from)}</div>
+      <PlaceholderAvatar name={t.from} size={30} />
       <div style={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: 7, fontSize: 13.5, fontWeight: 600 }}>
         <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t.from}</span>
         <span style={{ color: "var(--f-faint)", fontSize: 15, flexShrink: 0 }}>→</span>
@@ -2682,7 +2670,7 @@ function StandingRow({ name, net, isYou, boughtIn, chips, top, rank }: { name: s
   return (
     <div style={{ display: "flex", alignItems: "center", gap: 12, background: "var(--f-surface)", border: top ? "1px solid var(--f-up)" : "1px solid var(--f-surface-border)", borderRadius: 14, padding: "13px 15px" }}>
       {rank != null && <div style={{ width: 18, fontFamily: "var(--f-num-font)", fontSize: 14, color: "var(--f-faint)" }}>{rank}</div>}
-      <div style={{ width: 34, height: 34, borderRadius: 999, background: "var(--f-avatar-bg)", color: "var(--f-avatar-ink)", display: "flex", alignItems: "center", justifyContent: "center", fontWeight: 700, fontSize: 13, flexShrink: 0 }}>{initial(name)}</div>
+      <PlaceholderAvatar name={name} size={34} />
       <div style={{ flex: 1, minWidth: 0 }}>
         <div style={{ fontSize: 14.5, fontWeight: top ? 700 : 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
           {name}
