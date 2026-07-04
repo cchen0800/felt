@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useAnimationControls, useSpring, useTransform } from "framer-motion";
 import { BOT_STYLE_META, type BotStyle, type LobbyTableView, type SeatView, type TableView } from "@kig/protocol";
 import { act, addBot, createTable, deleteTable, joinTable, lastHand, leave, removeBot, sendChat, setAutoDeal, setPaused, sit, startHand, topUp } from "./socket";
@@ -20,6 +20,44 @@ const DIMS: Record<CardSize, { w: number; h: number; r: number; rank: number; su
 // the table. `DEAL_STAGGER` offsets each seat; `CARD_GAP` splits a seat's pair.
 const DEAL_STAGGER = 0.16;
 const CARD_GAP = 0.09;
+
+// Award choreography (ms). When a hand ends, the assembled pot doesn't just vanish:
+// it `settle`s for a beat (so the gather-sweep finishes and the full pot reads),
+// then slides to the winner over `travel` — deliberately slow, so you watch the
+// chips travel. The winner's stack is held at its pre-award value until the chips
+// land (settle + travel), then counts up. FeltCenter drives the slide + pot
+// deflate; useAwardedStack (below) holds + releases each winner's stack in step.
+const AWARD = { settle: 550, travel: 950 } as const;
+
+/**
+ * A winner's stack must not jump the instant the hand completes — the chips are
+ * still sliding across the felt (see FeltCenter's pot slide). This holds the stack
+ * at its pre-award value (`stack − won`) from the moment the payout appears, then
+ * releases it once the pot lands, so the count-up plays as the chips arrive. A
+ * `useLayoutEffect` sets the hold before paint (no one-frame flash of the final
+ * number). Non-winners, and a cold load of an already-finished hand, show the real
+ * stack immediately. */
+function useAwardedStack(stack: number, won: number): number {
+  const [held, setHeld] = useState(false);
+  const prevWon = useRef(won); // seed with the first value so a cold mount as winner doesn't count up
+  useLayoutEffect(() => {
+    const was = prevWon.current;
+    prevWon.current = won;
+    // Start the hold only on a genuine award edge — the payout just appeared on a
+    // seat that wasn't winning. (A cold mount as winner has was === won > 0, so it
+    // shows the real stack at once with no count-up.) The +80ms lets the chips
+    // land just before the number moves, never the other way round.
+    if (won > 0 && was <= 0) {
+      setHeld(true);
+      const t = window.setTimeout(() => setHeld(false), AWARD.settle + AWARD.travel + 80);
+      return () => clearTimeout(t);
+    }
+    // Any other transition (payout cleared, or a corrected positive payout) must
+    // release rather than strand the hold at a pre-award value.
+    setHeld(false);
+  }, [won]);
+  return held && won > 0 ? stack - won : stack;
+}
 
 // ---------------- primitives: numeric input ----------------
 
@@ -358,12 +396,23 @@ function FeltCenter({ view, desktop, anchors, potFy, betT, size }: { view: Table
   const bets = view.phase === "complete" ? [] : view.seats.filter((s) => s.committedThisRound > 0 && s.status !== "folded");
 
   // --- collection → sweep + burst -------------------------------------------
-  const prev = useRef<{ street: string; handNo: number; committed: [number, number][] } | null>(null);
+  const prev = useRef<{ street: string; handNo: number; committed: [number, number][]; hadPayout: boolean } | null>(null);
   const [flying, setFlying] = useState<{ id: string; from: { x: number; y: number }; amount: number }[]>([]);
   const [burst, setBurst] = useState<{ id: number; amount: number } | null>(null);
   const seq = useRef(0);
   const thump = useAnimationControls();
   const timers = useRef<number[]>([]);
+  // --- pot → winner slide (the award) ---------------------------------------
+  // `paying` holds the chips currently sliding from the pot out to each winner's
+  // seat; `paidHand` is the handNo whose pot has been pushed out (so the pot pill
+  // reads 0 as the chips leave). Fires once, on the transition INTO the awarded
+  // state — see the effect below.
+  const [paying, setPaying] = useState<{ id: number; chips: { seatNo: number; toFrac: { fx: number; fy: number }; amount: number }[] } | null>(null);
+  // Which hand's pot has been pushed out — keyed by table+hand (handNo repeats
+  // across tables) so a stale value can never blank a live pot elsewhere.
+  const [paidHand, setPaidHand] = useState<string | null>(null);
+  const handKey = `${view.tableId}#${view.handNo}`;
+  const awardSeq = useRef(0);
 
   useEffect(() => {
     const p = prev.current;
@@ -386,14 +435,44 @@ function FeltCenter({ view, desktop, anchors, potFy, betT, size }: { view: Table
       const t3 = window.setTimeout(() => setBurst((b) => (b?.id === id ? null : b)), 360 + 900);
       timers.current.push(t1, t2, t3);
     }
-    prev.current = { street: view.street, handNo: view.handNo, committed };
+
+    // Award: the hand just completed with payouts → slide the assembled pot out to
+    // the winner(s). Fire once, on the transition INTO the awarded state (the prior
+    // view for this hand carried no payout), so lingering re-renders and a cold load
+    // of an already-finished hand don't replay it.
+    const hasPayout = view.phase === "complete" && !!view.payouts && Object.keys(view.payouts).length > 0;
+    const prevHadPayout = !!p && p.handNo === view.handNo && p.hadPayout;
+    if (hasPayout && p && view.handNo === p.handNo && !prevHadPayout && w > 0 && h > 0) {
+      // Store the winner's anchor as a fraction (not pixels): the slide's origin
+      // (potPx) and target both derive from the LIVE w/h at render, so a mid-slide
+      // resize (phone rotate, keyboard bar) keeps the chips aimed at the seat.
+      const chips = Object.entries(view.payouts!).map(([sn, amount]) => {
+        const a = anchorMap.get(Number(sn));
+        const toFrac = a ? { fx: a.fx, fy: a.fy } : { fx: 0.5, fy: potFy };
+        return { seatNo: Number(sn), toFrac, amount };
+      });
+      const id = ++awardSeq.current;
+      // Hold a beat (gather-sweep finishes, full pot reads), then push it out slowly.
+      const a1 = window.setTimeout(() => {
+        setPaying({ id, chips });
+        setPaidHand(handKey); // deflate the pot number to 0 as the chips leave
+      }, AWARD.settle);
+      // Retire the flying chips just after they land (the stacks count up in step).
+      const a2 = window.setTimeout(() => setPaying((cur) => (cur?.id === id ? null : cur)), AWARD.settle + AWARD.travel + 220);
+      timers.current.push(a1, a2);
+    }
+
+    prev.current = { street: view.street, handNo: view.handNo, committed, hadPayout: hasPayout };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view, w, h]);
 
   useEffect(() => () => timers.current.forEach((t) => clearTimeout(t)), []);
 
   const potPx = { x: w * 0.5, y: h * potFy };
-  const potScale = Math.min(1, view.pot / Math.max(1, view.maxBuyIn));
+  // Once the pot has been pushed to the winner, the pill reads 0 (the chips left).
+  // Only while THIS hand sits complete — a live hand always shows its true pot.
+  const potShown = view.phase === "complete" && paidHand === handKey ? 0 : view.pot;
+  const potScale = Math.min(1, potShown / Math.max(1, view.maxBuyIn));
   const halo = `0 0 ${Math.round(16 + potScale * 46)}px ${Math.round(6 + potScale * 13)}px color-mix(in srgb, var(--f-accent) ${Math.round((0.12 + potScale * 0.3) * 100)}%, transparent)`;
   const topPct = (fy: number) => `${(fy * 100).toFixed(2)}%`;
 
@@ -423,6 +502,25 @@ function FeltCenter({ view, desktop, anchors, potFy, betT, size }: { view: Table
         </div>
       ))}
 
+      {/* the assembled pot sliding out to the winner(s) once the hand is decided —
+          slow on purpose; the winner's stack only counts up after these land. */}
+      <AnimatePresence>
+        {paying && (
+          <motion.div key={`pay-${paying.id}`} initial={{ opacity: 1 }} animate={{ opacity: 1 }} exit={{ opacity: 0, transition: { duration: 0.25, ease } }} style={{ position: "absolute", inset: 0, zIndex: 7, pointerEvents: "none" }}>
+            {paying.chips.map((c) => {
+              const to = { x: c.toFrac.fx * w, y: c.toFrac.fy * h };
+              return (
+                <div key={c.seatNo} style={{ position: "absolute", left: potPx.x, top: potPx.y, transform: "translate(-50%,-50%)" }}>
+                  <motion.div initial={{ x: 0, y: 0, scale: 0.94 }} animate={{ x: to.x - potPx.x, y: to.y - potPx.y, scale: 1 }} transition={{ duration: AWARD.travel / 1000, ease: [0.5, 0, 0.2, 1] }}>
+                    <BetChip amount={c.amount} desktop={desktop} />
+                  </motion.div>
+                </div>
+              );
+            })}
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {/* collection burst: a ripple ring + a floating "+$N" label */}
       <AnimatePresence>
         {burst && (
@@ -439,7 +537,7 @@ function FeltCenter({ view, desktop, anchors, potFy, betT, size }: { view: Table
       <motion.div animate={thump} style={{ position: "absolute", left: "50%", top: topPct(potFy), transform: "translate(-50%,-50%)", zIndex: 3 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 8, padding: desktop ? "7px 17px" : "6px 15px", borderRadius: 99, background: "var(--f-elevated)", border: "1px solid var(--f-surface-border)", boxShadow: "0 8px 24px rgba(0,0,0,.5)" }}>
           <span style={{ fontSize: 9, fontWeight: 800, letterSpacing: 1.6, color: "var(--f-muted)" }}>POT</span>
-          <AnimatedNumber value={view.pot} format={usd} style={{ fontFamily: "var(--f-num-font)", fontSize: desktop ? 19 : 20, fontWeight: 700, color: "var(--f-pot-num)" }} />
+          <AnimatedNumber value={potShown} format={usd} style={{ fontFamily: "var(--f-num-font)", fontSize: desktop ? 19 : 20, fontWeight: 700, color: "var(--f-pot-num)" }} />
         </div>
       </motion.div>
     </>
@@ -449,6 +547,8 @@ function FeltCenter({ view, desktop, anchors, potFy, betT, size }: { view: Table
 export function SeatPod({ s, deadlineTs, serverNow, won, dealIndex = 0, desktop = false }: { s: SeatView; deadlineTs?: number | null; serverNow?: number; won?: number; dealIndex?: number; desktop?: boolean }) {
   const acting = s.isToAct;
   const winner = (won ?? 0) > 0;
+  // Hold the stack at its pre-award value until the pot slide lands, then count up.
+  const shownStack = useAwardedStack(s.stack, won ?? 0);
   const base = dealIndex * DEAL_STAGGER;
   // Bigger opponent cards where there's room (desktop); the narrow mobile arc
   // keeps the compact size so side seats don't collide with the board.
@@ -525,7 +625,7 @@ export function SeatPod({ s, deadlineTs, serverNow, won, dealIndex = 0, desktop 
             animation: acting ? "fPulse 1.6s ease-in-out infinite" : undefined,
           }}
         >
-          <AnimatedNumber value={s.stack} format={usd} />
+          <AnimatedNumber value={shownStack} format={usd} />
         </div>
         <span style={{ fontSize: 8, fontWeight: 800, letterSpacing: 0.8, color: "var(--f-muted)", textTransform: "uppercase" }}>Stack</span>
       </div>
@@ -601,6 +701,9 @@ export function OvalTable({ view, desktop = false }: { view: TableView; desktop?
     .sort((a, b) => ((a.seatNo - heroSeat + 9) % 9) - ((b.seatNo - heroSeat + 9) % 9));
   const hero = view.seats.find((s) => s.seatNo === view.youSeat) ?? null;
   const heroWon = hero && view.phase === "complete" ? view.payouts?.[String(hero.seatNo)] ?? 0 : 0;
+  // Hold the hero's stack at its pre-award value until the pot slide lands (matches
+  // the opponent pods via useAwardedStack), then let it count up.
+  const heroShownStack = useAwardedStack(hero?.stack ?? 0, heroWon);
   // When the hero's bet-sizing tray is open it pops up over this bottom-center
   // area; fade the hero's cards + nameplate so they don't collide with it.
   const betTray = useStore((s) => s.betTray);
@@ -711,7 +814,7 @@ export function OvalTable({ view, desktop = false }: { view: TableView; desktop?
                 <span style={{ fontSize: 17, fontWeight: 700 }}>{hero.name}</span>
                 {/* Stack, captioned to match the opponent pods — so "$196" reads as chips-in-hand. */}
                 <div style={{ display: "flex", flexDirection: "column", alignItems: "center", lineHeight: 1.05 }}>
-                  <AnimatedNumber value={hero.stack} format={usd} style={{ fontSize: 19, fontWeight: 800, color: hero.isToAct ? "var(--f-accent)" : "var(--f-ink)", fontFamily: "var(--f-num-font)" }} />
+                  <AnimatedNumber value={heroShownStack} format={usd} style={{ fontSize: 19, fontWeight: 800, color: hero.isToAct ? "var(--f-accent)" : "var(--f-ink)", fontFamily: "var(--f-num-font)" }} />
                   <span style={{ fontSize: 10, fontWeight: 800, letterSpacing: 1, color: "var(--f-muted)", textTransform: "uppercase" }}>Stack</span>
                 </div>
                 {heroWon > 0 && <span style={{ fontSize: 14, fontWeight: 800, letterSpacing: 0.3, textTransform: "uppercase", color: "var(--f-accent)", fontFamily: "var(--f-num-font)" }}>Won {usd(heroWon)}</span>}

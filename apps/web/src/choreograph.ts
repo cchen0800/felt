@@ -35,6 +35,24 @@ function unlit(seats: SeatView[]): SeatView[] {
 }
 
 /**
+ * Show each winning seat's PRE-award stack on an intermediate (payouts-stripped)
+ * frame. The engine credits `winner.stack` on the same atomic `complete` snapshot
+ * it sets `payouts`, so `next.seats[*].stack` is ALREADY the post-award total. The
+ * reveal/run-out frames below strip `payouts` but reuse `next.seats`, so without
+ * this a winner's stack would flash its final (inflated) total during the run-out /
+ * showdown reveal, then visibly snap back down when the real award frame lands and
+ * the count-up begins. Deflating by the pending payout keeps the pre-award value on
+ * screen until the award frame, so the number only ever moves up, once.
+ */
+function preAward(seats: SeatView[], payouts: TableView["payouts"]): SeatView[] {
+  if (!payouts) return seats;
+  return seats.map((s) => {
+    const won = payouts[String(s.seatNo)] ?? 0;
+    return won > 0 ? { ...s, stack: s.stack - won } : s;
+  });
+}
+
+/**
  * One frame of a run-out. `boardLen` truncates the community cards; `holdStreet`
  * pins `street` to the pre-run-out value so FeltCenter's sweep (keyed on a street
  * change) does NOT fire until the final award frame. `reveal` flips hands up;
@@ -49,7 +67,7 @@ function runoutFrame(next: TableView, boardLen: number, holdStreet: string, reve
     payouts: undefined,
     toActSeat: null,
     deadlineTs: null,
-    seats: unlit(reveal ? next.seats : backsOnly(next.seats)),
+    seats: preAward(unlit(reveal ? next.seats : backsOnly(next.seats)), next.payouts),
   };
 }
 
@@ -85,7 +103,7 @@ export function deriveScript(prev: TableView | null, next: TableView): Step[] {
   // Check-down showdown (board already full): show the hands, beat, then award.
   if (complete && contested && added === 0) {
     return [
-      { view: { ...next, payouts: undefined, seats: unlit(next.seats) }, delayBefore: 0 },
+      { view: { ...next, payouts: undefined, seats: preAward(unlit(next.seats), next.payouts) }, delayBefore: 0 },
       { view: next, delayBefore: BEAT.reveal },
     ];
   }
