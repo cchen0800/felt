@@ -1,7 +1,7 @@
 import type { Card } from "./card";
 import { showdownWinners } from "./evaluate";
 import type { Chips } from "./index";
-import { awardPots, buildPots, clockwiseFrom, type Contribution } from "./pots";
+import { buildPots, clockwiseFrom, type Contribution } from "./pots";
 
 /**
  * The NLH hand-lifecycle state machine (docs/PLAN.md §6.2–6.7). Pure and
@@ -9,11 +9,19 @@ import { awardPots, buildPots, clockwiseFrom, type Contribution } from "./pots";
  * RNG. `applyAction` returns a NEW state (via structuredClone) so history and
  * replay fall out for free.
  *
- * v1 scope: blinds-only cash game (antes/straddles are Phase 2 per the roadmap).
- * The subtle rules that ARE implemented here: correct betting-round closure with
- * the big-blind option, the short-all-in min-raise RE-OPEN rule (per-seat), side
- * pots + uncalled-bet return via `./pots`, all-in run-out, and uncontested wins
- * that never reveal cards.
+ * Implemented rules: correct betting-round closure with the big-blind (and
+ * straddler) option, the short-all-in min-raise RE-OPEN rule (per-seat), side
+ * pots + uncalled-bet return via `./pots`, all-in run-out, uncontested wins that
+ * never reveal cards, plus the Phase-2 action features:
+ *   - BOMB POTS (`opts.bombPot`): no blinds; every seat antes; straight to the
+ *     flop; then either normal flop betting ("flop") or a full no-betting runout
+ *     to showdown ("river").
+ *   - UTG STRADDLE (`opts.straddleSeat`): a live 2×BB posted before the deal that
+ *     sets the current bet, makes the min re-raise 2× the straddle, and gives the
+ *     straddler the last option preflop.
+ *   - RUN IT TWICE (`opts.offerRunout` + `runOut`): an all-in runout PAUSES at
+ *     `pendingRunout` so the caller can collect a run-it-once/twice choice, then
+ *     `runOut(state, n)` deals the remaining board n times and splits each pot.
  */
 
 export type Street = "preflop" | "flop" | "turn" | "river" | "complete";
@@ -52,6 +60,25 @@ export interface HandEvent {
   data?: Record<string, unknown>;
 }
 
+/**
+ * How a hand may be dealt beyond the default blinds-only cash hand.
+ */
+export interface CreateHandOptions {
+  /** UTG straddle: this seat (must be first-to-act preflop = UTG, 3+ handed)
+   *  posts a live straddle before the deal. */
+  straddleSeat?: number;
+  /** Straddle size; defaults to 2× the big blind. */
+  straddleAmount?: number | bigint;
+  /** Bomb pot: no blinds; every seat antes; deal straight to the flop. In "flop"
+   *  mode normal betting resumes on the flop; in "river" mode the whole board runs
+   *  out with no betting to showdown. */
+  bombPot?: { ante: number | bigint; mode: "flop" | "river" };
+  /** When true, an all-in runout (≥2 contesting with cards to come) PAUSES at
+   *  `pendingRunout` so the caller can offer run-it-twice, then call `runOut`.
+   *  When false (default) the runout deals a single board immediately. */
+  offerRunout?: boolean;
+}
+
 export interface HandState {
   config: HandConfig;
   buttonSeat: number;
@@ -66,6 +93,19 @@ export interface HandState {
   lastAggressor: number | null;
   payouts: Record<number, bigint>;
   events: HandEvent[];
+  // ---- Phase-2 feature state ----
+  /** A bomb-pot hand (surfaced as a client marker); null on a normal hand. */
+  bombPot: { ante: bigint; mode: "flop" | "river" } | null;
+  /** The seat that posted a UTG straddle this hand, or null. */
+  straddleSeat: number | null;
+  /** The caller wants all-in runouts to pause for a run-it-twice choice. */
+  offerRunout: boolean;
+  /** True while the hand is all-in and waiting for `runOut` (run-it-N choice). */
+  pendingRunout: boolean;
+  /** How many boards the hand was run (1 normally, 2 when run twice). */
+  runs: number;
+  /** The full board of each run (`boards[0] === board`). Empty until showdown. */
+  boards: Card[][];
 }
 
 export interface SeatInput {
@@ -114,9 +154,9 @@ function firstNeeding(s: HandState, startSeat: number): number | null {
 function burn(s: HandState) {
   s.deckIndex += 1;
 }
-function draw(s: HandState, n: number): Card[] {
-  const cards = s.deck.slice(s.deckIndex, s.deckIndex + n);
-  s.deckIndex += n;
+function draw(s: HandState, count: number): Card[] {
+  const cards = s.deck.slice(s.deckIndex, s.deckIndex + count);
+  s.deckIndex += count;
   return cards;
 }
 function dealStreetCards(s: HandState) {
@@ -146,6 +186,20 @@ function postBlind(s: HandState, seat: number, amount: bigint) {
   emit(s, "BLIND_POSTED", seat, { amount: pay.toString() });
 }
 
+/**
+ * A bomb-pot ante: a dead, equal forced contribution straight into the pot
+ * (`committedTotal`), NOT part of the upcoming flop betting round. A seat too
+ * short for the full ante posts what it has and is all-in for less (→ side pot).
+ */
+function postAnte(s: HandState, seat: number, amount: bigint) {
+  const p = player(s, seat);
+  const pay = amount < p.stack ? amount : p.stack;
+  p.stack -= pay;
+  p.committedTotal += pay;
+  if (p.stack === 0n) p.status = "allin";
+  emit(s, "ANTE_POSTED", seat, { amount: pay.toString() });
+}
+
 // ---- setup ----
 
 export function createHand(
@@ -153,6 +207,7 @@ export function createHand(
   seats: SeatInput[],
   buttonSeat: number,
   deck: Card[],
+  opts: CreateHandOptions = {},
 ): HandState {
   const players: Player[] = seats
     .map((si) => ({
@@ -185,10 +240,53 @@ export function createHand(
     lastAggressor: null,
     payouts: {},
     events: [],
+    bombPot: null,
+    straddleSeat: null,
+    offerRunout: opts.offerRunout ?? false,
+    pendingRunout: false,
+    runs: 1,
+    boards: [],
   };
   emit(s, "HAND_STARTED", undefined, { button: buttonSeat });
 
   const seatIds = seatNumbers(s);
+
+  // ---- Bomb pot: no blinds; everyone antes; straight to the flop. ----
+  if (opts.bombPot) {
+    const ante = BigInt(opts.bombPot.ante);
+    if (ante <= 0n) throw new Error("bomb-pot ante must be positive");
+    s.bombPot = { ante, mode: opts.bombPot.mode };
+    const first = nextSeatAfter(seatIds, buttonSeat); // first seat left of the button
+
+    for (const seat of ringFrom(seatIds, first)) postAnte(s, seat, ante);
+    dealHoles(s, first);
+
+    // Deal the flop, then open a fresh betting round on it.
+    burn(s);
+    s.board.push(...draw(s, 3));
+    s.street = "flop";
+    emit(s, "STREET_DEALT", undefined, { street: "flop", board: s.board.join(" "), bombPot: true });
+    s.currentBet = 0n;
+    s.minRaise = bb;
+    for (const p of s.players) {
+      p.committedThisRound = 0n;
+      if (p.status === "active") {
+        p.hasActed = false;
+        p.canReopen = true;
+      }
+    }
+
+    if (opts.bombPot.mode === "river") {
+      // No betting at all — run the remaining board out and show down.
+      _runOut(s, 1);
+    } else {
+      s.toAct = firstNeeding(s, first);
+      if (s.toAct === null) settle(s); // e.g. everyone short all-in from antes
+    }
+    return s;
+  }
+
+  // ---- Normal hand: blinds (+ optional UTG straddle). ----
   let sbSeat: number;
   let bbSeat: number;
   let firstToAct: number;
@@ -206,10 +304,26 @@ export function createHand(
 
   postBlind(s, sbSeat, s.config.smallBlind);
   postBlind(s, bbSeat, s.config.bigBlind);
+
+  // UTG straddle (3+ handed; the straddler must be UTG = the preflop first-actor,
+  // and must be able to cover more than the straddle so they keep chips behind).
+  if (opts.straddleSeat != null && players.length >= 3 && opts.straddleSeat === firstToAct) {
+    const straddle = opts.straddleAmount != null ? BigInt(opts.straddleAmount) : bb * 2n;
+    const straddler = player(s, opts.straddleSeat);
+    if (straddle > s.currentBet && straddle < straddler.stack) {
+      postBlind(s, opts.straddleSeat, straddle);
+      emit(s, "STRADDLE_POSTED", opts.straddleSeat, { amount: straddle.toString() });
+      s.currentBet = straddle;
+      s.minRaise = straddle; // min re-raise-to = currentBet + minRaise = 2× straddle
+      s.straddleSeat = opts.straddleSeat;
+      firstToAct = nextSeatAfter(seatIds, opts.straddleSeat); // action moves left of the straddler
+    }
+  }
+
   dealHoles(s, sbSeat);
 
   s.toAct = firstNeeding(s, firstToAct);
-  if (s.toAct === null) settle(s); // everyone already all-in from blinds
+  if (s.toAct === null) settle(s); // everyone already all-in from blinds/straddle
   return s;
 }
 
@@ -251,6 +365,7 @@ export function legalActions(s: HandState): LegalActions | null {
 
 export function applyAction(prev: HandState, action: Action): HandState {
   const s = structuredClone(prev);
+  if (s.pendingRunout) throw new Error("hand is awaiting a run-it-twice choice");
   if (s.toAct === null) throw new Error("no seat to act");
   const seat = s.toAct;
   const p = player(s, seat);
@@ -335,15 +450,22 @@ function settle(s: HandState) {
     awardUncontested(s, nonFolded[0]!);
     return;
   }
-  const canAct = s.players.filter((p) => p.status === "active");
-  if (s.street === "river") {
-    showdown(s);
+  // River complete (all-in on the river, or a river check-down): show down now.
+  if (s.board.length >= 5 || s.street === "river") {
+    _runOut(s, 1);
     return;
   }
+  const canAct = s.players.filter((p) => p.status === "active");
   if (canAct.length <= 1) {
-    while (s.board.length < 5) dealStreetCards(s);
-    s.street = "river";
-    showdown(s);
+    // Action is closed with ≥2 contesting and cards still to come — an all-in
+    // runout. Pause for a run-it-twice choice if the caller asked; else run once.
+    if (s.offerRunout) {
+      s.pendingRunout = true;
+      s.toAct = null;
+      emit(s, "RUNOUT_PENDING", undefined, { cardsToCome: 5 - s.board.length });
+      return;
+    }
+    _runOut(s, 1);
     return;
   }
   advanceStreet(s);
@@ -384,27 +506,101 @@ function awardUncontested(s: HandState, winner: Player) {
   s.payouts = { [winner.seat]: total };
   s.street = "complete";
   s.toAct = null;
+  s.pendingRunout = false;
+  s.runs = 1;
+  s.boards = s.board.length ? [[...s.board]] : [];
   emit(s, "HAND_ENDED", winner.seat, { uncontested: true, won: total.toString() });
 }
 
-function showdown(s: HandState) {
-  const pots = buildPots(contributions(s));
-  const board = s.board;
-  const winnersOf = (eligible: number[]): number[] => {
-    const seatCards = eligible.map((seat) => {
-      const pl = player(s, seat);
-      return { seat, cards: [...pl.holeCards!, ...board] as Card[] };
-    });
-    return showdownWinners(seatCards);
-  };
-  const order = clockwiseFrom(s.buttonSeat, seatNumbers(s));
-  const awarded = awardPots(pots, winnersOf, order);
+/** Best 5-of-7 winners among an eligible set on a SPECIFIC board (per run). */
+function winnersOnBoard(s: HandState, board: Card[], eligible: number[]): number[] {
+  const seatCards = eligible.map((seat) => ({
+    seat,
+    cards: [...player(s, seat).holeCards!, ...board] as Card[],
+  }));
+  return showdownWinners(seatCards);
+}
 
-  for (const [seat, amt] of awarded) player(s, seat).stack += amt as bigint;
-  s.payouts = Object.fromEntries([...awarded].map(([k, v]) => [k, v as bigint]));
+/**
+ * Deal the remaining board `runs` times and award the pots. Mutates `s` in place
+ * (callers clone first). Handles the ordinary single-board showdown (board
+ * already complete → no cards drawn, just evaluate) and multi-board run-it-twice.
+ *
+ * Chip conservation (property-tested): each pot layer P split into `runs` shares
+ * of `floor(P/runs)` with the `P mod runs` odd chips going to the EARLIER runs;
+ * within a run the layer is split among that board's winners with the odd chip
+ * walked clockwise from the button. Both remainders sum back to exactly P.
+ */
+function _runOut(s: HandState, runs: number) {
+  const n = runs < 1 ? 1 : runs;
+  s.pendingRunout = false;
+  s.runs = n;
+
+  const pots = buildPots(contributions(s));
+  const order = clockwiseFrom(s.buttonSeat, seatNumbers(s));
+  const prefix = [...s.board]; // cards already on the felt are shared across runs
+  const boards: Card[][] = [];
+  const agg: Record<number, bigint> = {};
+  const add = (seat: number, amt: bigint) => {
+    agg[seat] = (agg[seat] ?? 0n) + amt;
+  };
+
+  for (let r = 0; r < n; r++) {
+    // Complete this run's board from the shared prefix, dealing each remaining
+    // street with a burn — distinct cards per run (the deck advances between runs).
+    const board = [...prefix];
+    while (board.length < 5) {
+      burn(s);
+      board.push(...draw(s, board.length === 0 ? 3 : 1));
+    }
+    boards.push(board);
+    if (n > 1) emit(s, "RUN_BOARD", undefined, { run: r + 1, board: board.join(" ") });
+
+    for (const pot of pots) {
+      const potAmt = pot.amount as bigint;
+      if (pot.eligible.length === 0 || potAmt <= 0n) continue;
+      const base = potAmt / BigInt(n);
+      const rem = potAmt % BigInt(n);
+      const runPot = base + (BigInt(r) < rem ? 1n : 0n); // odd chip → earlier runs
+      if (runPot <= 0n) continue;
+      const winners = winnersOnBoard(s, board, pot.eligible);
+      if (winners.length === 0) continue;
+      const w = BigInt(winners.length);
+      const wbase = runPot / w;
+      let wrem = runPot % w;
+      for (const seat of order(winners)) {
+        let share = wbase;
+        if (wrem > 0n) {
+          share += 1n;
+          wrem -= 1n;
+        }
+        // A per-run pot share smaller than the number of tied winners leaves some
+        // winners with 0 (the odd chip already went to the earlier button seats) —
+        // don't record a 0 payout; the chips that exist are fully distributed.
+        if (share > 0n) add(seat, share);
+      }
+    }
+  }
+
+  for (const [seat, amt] of Object.entries(agg)) player(s, Number(seat)).stack += amt;
+  s.payouts = agg;
+  s.boards = boards;
+  s.board = boards[0]!;
   s.street = "complete";
   s.toAct = null;
-  emit(s, "HAND_ENDED", undefined, { showdown: true });
+  emit(s, "HAND_ENDED", undefined, { showdown: true, runs: n });
+}
+
+/**
+ * Resolve a paused all-in runout by dealing the remaining board `runs` times.
+ * Only valid when `state.pendingRunout` is true (an all-in with ≥1 card to come
+ * and `offerRunout` was set). Returns a NEW completed state.
+ */
+export function runOut(prev: HandState, runs: number): HandState {
+  const s = structuredClone(prev);
+  if (!s.pendingRunout) throw new Error("no runout pending");
+  _runOut(s, runs);
+  return s;
 }
 
 // ---- read helpers ----

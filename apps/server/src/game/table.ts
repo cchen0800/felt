@@ -4,13 +4,15 @@ import {
   evaluate7,
   FULL_DECK,
   legalActions,
+  runOut,
   shuffle,
   type Action,
   type Card,
+  type CreateHandOptions,
   type HandState,
   type LegalActions,
 } from "@kig/engine";
-import type { BotStyle, LegalView, LobbyTableView as LobbyView, SeatView, SettleView, TableView } from "@kig/protocol";
+import type { BombPotMode, BotStyle, LegalView, LobbyTableView as LobbyView, SeatView, SettleView, TableView } from "@kig/protocol";
 import { realClock, type Clock, type TimerHandle } from "./clock";
 import { botName, botUserId, decideBotAction, parseBot } from "./botPolicy";
 import { InMemoryGameStore, type GameStore, type HandArchive, type TableSnapshot } from "./gameStore";
@@ -54,7 +56,21 @@ export interface TableConfig {
   /** Buy-in bounds enforced when a player sits. Optional (legacy = unbounded). */
   minBuyIn?: number;
   maxBuyIn?: number;
+  // ---- Phase-2 action features (optional; default off for legacy tables) ----
+  /** Allow players to post a UTG straddle. */
+  straddleAllowed?: boolean;
+  /** Offer run-it-twice when players are all-in with cards to come. */
+  runItTwice?: boolean;
+  /** Auto-deal a bomb pot every N hands (0 = only host-triggered). */
+  bombPotEvery?: number;
+  /** Chips each player antes into a bomb pot (defaults to the big blind). */
+  bombPotAnte?: number;
+  /** Board mode for auto/host-triggered bomb pots. */
+  bombPotMode?: BombPotMode;
 }
+
+/** How long a run-it-twice offer stays open before auto-resolving to run once. */
+const RUNOUT_OFFER_MS = 15_000;
 
 const n = (b: bigint): number => Number(b);
 
@@ -62,6 +78,11 @@ const n = (b: bigint): number => Number(b);
 const tableName = (c: TableConfig, id: string): string => c.name ?? (id === "main" ? "Main Table" : id);
 const minBuyIn = (c: TableConfig): number => c.minBuyIn ?? 1;
 const maxBuyIn = (c: TableConfig): number => c.maxBuyIn ?? 1_000_000;
+const straddleAllowed = (c: TableConfig): boolean => c.straddleAllowed ?? false;
+const runItTwiceOn = (c: TableConfig): boolean => c.runItTwice ?? false;
+const bombEvery = (c: TableConfig): number => c.bombPotEvery ?? 0;
+const bombAnte = (c: TableConfig): number => c.bombPotAnte ?? c.bigBlind;
+const bombMode = (c: TableConfig): BombPotMode => c.bombPotMode ?? "flop";
 
 /**
  * A single cash-game table: owns the seats, the money, the button, and the
@@ -102,6 +123,17 @@ export class Table {
   private avatarUrls = new Map<string, string | null>(); // userId -> avatar URL; kept alongside names for departed players
   private lastPayouts: Record<number, bigint> | null = null;
   private reveal = new Set<number>();
+
+  // --- Phase-2 action features ---
+  /** A bomb pot the host has armed for the NEXT hand (board mode), or null. */
+  private bombArmed: BombPotMode | null = null;
+  /** userIds who auto-post a UTG straddle when they're under the gun. */
+  private wantStraddle = new Set<string>();
+  /** Live run-it-twice offer: the contesting seats, their choices, and the deadline. */
+  private runoutSeats: number[] = [];
+  private runoutChoices = new Map<string, "once" | "twice">();
+  private runoutDeadlineTs: number | null = null;
+  private runoutTimer: TimerHandle | null = null;
   // Who occupied each seat in the current/just-finished hand. Between hands a
   // completed hand's cards/commit linger for display, but the occupant of a seat
   // can change (a bot removed + another added, or a new player sits in a freed
@@ -179,6 +211,7 @@ export class Table {
   dispose(): void {
     this.disarm();
     this.cancelAutoDeal();
+    this.cancelRunoutTimer();
   }
   timeBankOf(userId: string): number {
     return this.bankMs.get(userId) ?? this.config.timeBankMs;
@@ -405,11 +438,47 @@ export class Table {
       this.disarm(); // freeze the clock — no timeout fires while paused
       this.deadlineTs = null;
       this.cancelAutoDeal();
+      this.cancelRunoutTimer(); // a run-it-twice offer freezes too (re-armed on resume)
     } else {
       this.arm(); // resume: re-arm the current actor (or the next bot)
       this.scheduleAutoDealIfEnabled();
     }
     this.touch();
+  }
+
+  // ---- Phase-2 action features (host + player controls) --------------------
+
+  /** Host arms the NEXT hand as a bomb pot in the given board mode. If auto-deal
+   *  is on, the queued next hand becomes the bomb pot; otherwise the next
+   *  `startHand` does. */
+  armBombPot(byUserId: string, mode: BombPotMode): void {
+    if (!this.isHost(byUserId)) throw new Error("only the host can call a bomb pot");
+    this.bombArmed = mode;
+    this.touch();
+  }
+
+  /** Host allows/disallows UTG straddles for the table. */
+  setStraddleAllowed(byUserId: string, on: boolean): void {
+    if (!this.isHost(byUserId)) throw new Error("only the host can change straddles");
+    this.config.straddleAllowed = on;
+    if (!on) this.wantStraddle.clear();
+    this.touch();
+  }
+
+  /** Host enables/disables the run-it-twice offer for the table. */
+  setRunItTwice(byUserId: string, on: boolean): void {
+    if (!this.isHost(byUserId)) throw new Error("only the host can change run-it-twice");
+    this.config.runItTwice = on;
+    this.touch();
+  }
+
+  /** A seated player toggles their own auto-straddle preference (only takes effect
+   *  the hands they're under the gun, and only if the table allows straddles). */
+  toggleStraddle(userId: string, on: boolean): void {
+    if (this.byUser.get(userId) === undefined) throw new Error("not seated");
+    if (on) this.wantStraddle.add(userId);
+    else this.wantStraddle.delete(userId);
+    this.onChange();
   }
 
   private cancelAutoDeal(): void {
@@ -485,15 +554,43 @@ export class Table {
     this.handNo += 1;
     this.lastPayouts = null;
     this.reveal.clear();
+    this.clearRunoutOffer();
     this.handUsers = new Map(players.map((s) => [s.seatNo, s.userId]));
+
+    // Decide this hand's action features. A bomb pot (host-armed for this hand, or
+    // the every-N cadence) and a UTG straddle are mutually exclusive; run-it-twice
+    // rides on top of either as the all-in-runout behaviour.
+    const opts: CreateHandOptions = { offerRunout: runItTwiceOn(this.config) };
+    let bomb = this.bombArmed;
+    if (!bomb && bombEvery(this.config) > 0 && this.handNo % bombEvery(this.config) === 0) bomb = bombMode(this.config);
+    this.bombArmed = null;
+    if (bomb) {
+      opts.bombPot = { ante: bombAnte(this.config), mode: bomb };
+    } else if (straddleAllowed(this.config)) {
+      const utg = this.utgSeat(players.map((s) => s.seatNo));
+      const utgUser = utg !== null ? this.userIdAt(utg) : undefined;
+      if (utg !== null && utgUser && this.wantStraddle.has(utgUser)) opts.straddleSeat = utg;
+    }
+
     this.hand = createHand(
       { smallBlind: this.config.smallBlind, bigBlind: this.config.bigBlind },
       players.map((s) => ({ seat: s.seatNo, stack: s.stack })),
       this.buttonSeat,
       deck,
+      opts,
     );
     this.afterEngineStep();
     this.arm();
+  }
+
+  /** The under-the-gun seat (first to act preflop) among an eligible seat set —
+   *  the only seat allowed to post a UTG straddle. Null heads-up (no UTG). */
+  private utgSeat(seatNos: number[]): number | null {
+    if (seatNos.length < 3 || this.buttonSeat === null) return null;
+    const ring = [...seatNos].sort((a, b) => a - b);
+    const after = ring.findIndex((x) => x > this.buttonSeat!); // small blind
+    const sbIdx = after === -1 ? 0 : after;
+    return ring[(sbIdx + 2) % ring.length]!; // SB, BB, UTG
   }
 
   act(userId: string, action: Action): void {
@@ -525,6 +622,13 @@ export class Table {
     // Paused: the action clock is frozen — no countdown, no bot move, no timeout.
     if (this.paused) {
       this.deadlineTs = null;
+      return;
+    }
+    // An all-in runout is waiting on a run-it-twice choice — run the offer, not the
+    // turn clock (there is no seat to act during the offer).
+    if (this.hand && this.hand.pendingRunout) {
+      this.deadlineTs = null;
+      this.armRunoutOffer();
       return;
     }
     if (!this.hand || this.hand.street === "complete" || this.hand.toAct === null) {
@@ -590,6 +694,86 @@ export class Table {
     this.afterEngineStep();
     this.arm();
     this.onChange(); // wake the connection layer to broadcast the auto-action
+  }
+
+  // ---- run-it-twice offer ----
+  // When the engine pauses an all-in runout (`hand.pendingRunout`), the table
+  // offers the contesting players a run-it-once/twice choice. It runs twice only
+  // if EVERY contesting human opts in (bots are neutral); any "once", a decline,
+  // or the deadline resolves to a single run — never running twice on someone's
+  // behalf. Then `runOut` deals the board(s) and the hand completes as normal.
+
+  private cancelRunoutTimer(): void {
+    if (this.runoutTimer !== null) {
+      this.clock.cancel(this.runoutTimer);
+      this.runoutTimer = null;
+    }
+  }
+
+  private clearRunoutOffer(): void {
+    this.cancelRunoutTimer();
+    this.runoutSeats = [];
+    this.runoutChoices.clear();
+    this.runoutDeadlineTs = null;
+  }
+
+  /** Contesting seats held by a human who hasn't chosen yet. */
+  private pendingHumanChoosers(): string[] {
+    const out: string[] = [];
+    for (const seat of this.runoutSeats) {
+      const u = this.userIdAt(seat);
+      if (u && !parseBot(u) && !this.runoutChoices.has(u)) out.push(u);
+    }
+    return out;
+  }
+
+  private armRunoutOffer(): void {
+    const h = this.hand;
+    if (!h || !h.pendingRunout) return;
+    if (this.runoutSeats.length === 0) {
+      // First entry: capture the contesting field (everyone still in the pot).
+      this.runoutSeats = h.players.filter((p) => p.status !== "folded").map((p) => p.seat);
+      this.runoutChoices.clear();
+    }
+    // (Re)start the countdown — a fresh grant on (re)arm, e.g. after a resume.
+    this.cancelRunoutTimer();
+    this.runoutDeadlineTs = this.clock.now() + RUNOUT_OFFER_MS;
+    this.runoutTimer = this.clock.schedule(RUNOUT_OFFER_MS, () => {
+      this.runoutTimer = null;
+      this.resolveRunout();
+      this.onChange();
+    });
+    // Nobody human needs to choose (all bots) → resolve to a single run at once.
+    if (this.pendingHumanChoosers().length === 0) this.resolveRunout();
+  }
+
+  /** A contesting player picks once/twice. "once" resolves immediately (unanimity
+   *  is required to run twice); "twice" waits until everyone else has chosen. */
+  chooseRunout(userId: string, choice: "once" | "twice"): void {
+    if (!this.hand || !this.hand.pendingRunout) throw new Error("no run-it-twice choice pending");
+    // Paused means PAUSED: the run-it-twice offer is the one player-driven in-hand
+    // action, so it must freeze too — otherwise a click could deal the board and
+    // move chips while the host has the table frozen to settle up later.
+    if (this.paused) throw new Error("the table is paused");
+    const seat = this.byUser.get(userId);
+    if (seat === undefined || !this.runoutSeats.includes(seat)) throw new Error("you're not in this hand");
+    this.runoutChoices.set(userId, choice);
+    if (choice === "once" || this.pendingHumanChoosers().length === 0) this.resolveRunout();
+  }
+
+  /** Deal the paused runout: twice iff every contesting human opted in, else once. */
+  private resolveRunout(): void {
+    const h = this.hand;
+    if (!h || !h.pendingRunout) return;
+    this.cancelRunoutTimer();
+    const humans = this.runoutSeats
+      .map((seat) => this.userIdAt(seat))
+      .filter((u): u is string => !!u && !parseBot(u));
+    const runTwice = humans.length > 0 && humans.every((u) => this.runoutChoices.get(u) === "twice");
+    this.hand = runOut(h, runTwice ? 2 : 1);
+    this.clearRunoutOffer();
+    this.afterEngineStep();
+    this.arm();
   }
 
   private afterEngineStep(): void {
@@ -780,6 +964,18 @@ export class Table {
     };
   }
 
+  /** A run-it-twice offer is per-viewer: only a contesting player sees the prompt
+   *  (and only their own choice), so its presence can't leak who's still in. */
+  private runoutPromptFor(youSeat: number | null, userId: string): TableView["runoutPrompt"] {
+    if (!this.hand || !this.hand.pendingRunout) return null;
+    if (youSeat === null || !this.runoutSeats.includes(youSeat)) return null;
+    return {
+      deadlineTs: this.runoutDeadlineTs,
+      youChoice: this.runoutChoices.get(userId) ?? null,
+      waiting: this.pendingHumanChoosers().length,
+    };
+  }
+
   /** The ONE redaction gate — never send raw HandState to a client. */
   viewFor(userId: string): TableView {
     const h = this.hand;
@@ -900,6 +1096,17 @@ export class Table {
         : undefined,
       settlement: this.settleView(userId),
       chat: this.chatViewFor(userId),
+      // ---- Phase-2 action features ----
+      straddleAllowed: straddleAllowed(this.config),
+      runItTwice: runItTwiceOn(this.config),
+      bombPotEvery: bombEvery(this.config),
+      youStraddle: this.wantStraddle.has(userId),
+      straddleSeat: h ? h.straddleSeat : null,
+      bombPotMode: h ? h.bombPot?.mode ?? null : null,
+      bombArmed: this.bombArmed,
+      runs: h ? h.runs : 1,
+      boards: h ? (h.boards.length ? h.boards.map((b) => [...b]) : [[...h.board]]) : [],
+      runoutPrompt: this.runoutPromptFor(youSeat, userId),
     };
   }
 }
@@ -1019,6 +1226,11 @@ export class TableRegistry {
       minBuyIn: number;
       maxBuyIn: number;
       bots?: BotStyle[];
+      straddle?: boolean;
+      runItTwice?: boolean;
+      bombPotEvery?: number;
+      bombPotAnte?: number;
+      bombPotMode?: BombPotMode;
     },
     hostUserId?: string,
   ): Table {
@@ -1038,6 +1250,11 @@ export class TableRegistry {
         name,
         minBuyIn: opts.minBuyIn,
         maxBuyIn: opts.maxBuyIn,
+        straddleAllowed: opts.straddle ?? false,
+        runItTwice: opts.runItTwice ?? false,
+        bombPotEvery: opts.bombPotEvery ?? 0,
+        bombPotAnte: opts.bombPotAnte,
+        bombPotMode: opts.bombPotMode ?? "flop",
       },
       this.clock,
     );

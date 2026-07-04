@@ -264,6 +264,36 @@ export function registerGame(app: FastifyInstance, registry: TableRegistry, auth
           return broadcast(tableId);
         }
 
+        case "straddle": {
+          const { tableId, userId } = requireTable();
+          registry.get(tableId)!.toggleStraddle(userId, msg.on);
+          return broadcast(tableId);
+        }
+
+        case "bombNext": {
+          const { tableId, userId } = requireTable();
+          registry.get(tableId)!.armBombPot(userId, msg.mode);
+          return broadcast(tableId);
+        }
+
+        case "runItChoice": {
+          const { tableId, userId } = requireTable();
+          registry.get(tableId)!.chooseRunout(userId, msg.choice);
+          return broadcast(tableId);
+        }
+
+        case "setStraddle": {
+          const { tableId, userId } = requireTable();
+          registry.get(tableId)!.setStraddleAllowed(userId, msg.on);
+          return broadcast(tableId);
+        }
+
+        case "setRunItTwice": {
+          const { tableId, userId } = requireTable();
+          registry.get(tableId)!.setRunItTwice(userId, msg.on);
+          return broadcast(tableId);
+        }
+
         case "deleteTable": {
           // `tableId` targets a table from the lobby; otherwise close the one you're at.
           if (!conn.userId) throw new Error("who are you?");

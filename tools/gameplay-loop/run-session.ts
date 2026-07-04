@@ -7,10 +7,12 @@ import {
   FULL_DECK,
   legalActions,
   potsTotal,
+  runOut,
   shuffle,
   type Action,
   type Card,
   type Contribution,
+  type CreateHandOptions,
   type HandState,
 } from "@kig/engine";
 import { Table, type TableConfig } from "@kig/server/game/table";
@@ -91,6 +93,11 @@ function coverageFlags(
     const pot = s.players.reduce((a, p) => a + p.committedTotal, 0n);
     if (pot % BigInt(winners.length) !== 0n) flags.push("odd-chip");
   }
+
+  // Phase-2 feature coverage (read straight off the completed state).
+  if (s.bombPot) flags.push(s.bombPot.mode === "river" ? "bomb-river" : "bomb-flop");
+  if (s.straddleSeat !== null) flags.push("straddle");
+  if (s.runs >= 2) flags.push("run-it-twice");
   return flags;
 }
 
@@ -108,17 +115,36 @@ function playHandEngine(rng: Rng, handNo: number, playersMax: number, actionLimi
   const startingTotal = stacks.reduce((a, b) => a + b, 0n);
   const ctx: HandContext = { startingTotal, actionLimit };
 
+  // Seeded feature selection so a full session exercises every new path.
+  // A bomb pot (~22%, flop/river split) and a UTG straddle (~25%, 3+ handed) are
+  // mutually exclusive; run-it-twice is offered on most hands so all-in runouts
+  // pause for a 1-or-2 choice (both the once and twice paths get hit).
+  const opts: CreateHandOptions = {};
+  const roll = rng.float();
+  if (roll < 0.12) opts.bombPot = { ante: Number(BB), mode: "flop" };
+  else if (roll < 0.22) opts.bombPot = { ante: Number(BB), mode: "river" };
+  else if (k >= 3 && rng.chance(0.25)) opts.straddleSeat = (button + 3) % k; // UTG
+  opts.offerRunout = rng.chance(0.8);
+
   const violations: RecordedViolation[] = [];
   const actions: HandRecord["actions"] = [];
   const push = (step: number, vs: Violation[]) => vs.forEach((v) => violations.push({ step, ...v }));
 
-  let state = createHand(CONFIG, seatsInput, button, deck);
+  let state = createHand(CONFIG, seatsInput, button, deck, opts);
   const blindAllIn = state.players.some((p) => p.status === "allin");
   push(0, checkState(state, ctx, 0));
 
   let steps = 0;
   let shortAllInNoReopen = false;
   while (state.street !== "complete" && steps < actionLimit) {
+    // An all-in runout paused for a run-it-twice choice: pick 1 or 2 and deal it
+    // out. This isn't a player action (no step), so resolve and re-loop.
+    if (state.pendingRunout) {
+      state = runOut(state, rng.chance(0.5) ? 2 : 1);
+      push(steps, checkState(state, ctx, steps));
+      if (violations.length && stopOnViolation) break;
+      continue;
+    }
     const la = legalActions(state);
     if (!la) {
       violations.push({ step: steps, code: "NO_LEGAL_ACTIONS", message: `toAct ${state.toAct} but legalActions null` });
@@ -214,7 +240,17 @@ class ManualClock {
 
 export function runTableSmoke(opts: SessionOptions): SessionResult {
   const rng = new Rng(opts.seed);
-  const cfg: TableConfig = { smallBlind: 1, bigBlind: 2, maxSeats: 9, actionMs: 20_000, timeBankMs: 30_000 };
+  const cfg: TableConfig = {
+    smallBlind: 1,
+    bigBlind: 2,
+    maxSeats: 9,
+    actionMs: 20_000,
+    timeBankMs: 30_000,
+    // Exercise the Phase-2 server paths (bomb pots armed per-hand below).
+    straddleAllowed: true,
+    runItTwice: true,
+    bombPotAnte: 2,
+  };
 
   const k = rng.intBetween(2, opts.players);
   const users = Array.from({ length: k }, (_, i) => `u${i}`);
@@ -229,6 +265,8 @@ export function runTableSmoke(opts: SessionOptions): SessionResult {
   const table = new Table("smoke", cfg, clock);
   const buyIn = () => Math.max(Number(drawStack(rng)), 40);
   for (let i = 0; i < k; i++) table.sit(users[i]!, `P${i}`, i, buyIn());
+  // Some players auto-straddle when under the gun (persistent preference).
+  for (const u of users) if (rng.chance(0.3)) table.toggleStraddle(u, true);
   const stackOfUser = (u: string): number => {
     const me = table.viewFor(u).seats.find((s) => s.isYou);
     return me ? me.stack : 0;
@@ -239,24 +277,35 @@ export function runTableSmoke(opts: SessionOptions): SessionResult {
     for (const u of users) if (stackOfUser(u) <= 0) table.topUp(u, buyIn());
     const host = users.find((u) => table.isHost(u))!;
 
+    // Occasionally the host calls a bomb pot for this hand (flop or river).
+    if (rng.chance(0.15)) table.armBombPot(host, rng.chance(0.5) ? "flop" : "river");
+
+    // The conserved total is the seat stacks BEFORE any chips move into the pot.
+    const startingTotal = BigInt(table.viewFor(host).seats.reduce((a, s) => a + s.stack, 0));
+
     const deck = shuffle(FULL_DECK, rng.randomInt);
     table.startHand(host, deck);
     const hand = table.hand!;
+    // A bomb-pot "river" hand runs out and COMPLETES at deal time (no betting), so
+    // it legitimately already carries payouts + revealed cards — the "fresh hand"
+    // reset checks only apply to a hand that is actually still in progress.
+    const inProgress = hand.street !== "complete";
 
     const violations: RecordedViolation[] = [];
     const actions: HandRecord["actions"] = [];
     const push = (step: number, vs: Violation[]) => vs.forEach((v) => violations.push({ step, ...v }));
 
     // Reset checks at the start of a fresh hand: no stale payouts, no leaked cards.
-    const fresh = table.viewFor(host);
-    if (fresh.payouts !== undefined)
-      violations.push({ step: 0, code: "PAYOUTS_NOT_RESET", message: "viewFor.payouts present at hand start" });
-    for (const other of users) {
-      const leaked = table.viewFor(other).seats.filter((s) => !s.isYou && s.holeCards !== null);
-      if (leaked.length) violations.push({ step: 0, code: "REVEAL_NOT_RESET", message: `hole cards leaked to ${other} at hand start` });
+    if (inProgress) {
+      const fresh = table.viewFor(host);
+      if (fresh.payouts !== undefined)
+        violations.push({ step: 0, code: "PAYOUTS_NOT_RESET", message: "viewFor.payouts present at hand start" });
+      for (const other of users) {
+        const leaked = table.viewFor(other).seats.filter((s) => !s.isYou && s.holeCards !== null);
+        if (leaked.length) violations.push({ step: 0, code: "REVEAL_NOT_RESET", message: `hole cards leaked to ${other} at hand start` });
+      }
     }
 
-    const startingTotal = hand.players.reduce((a, p) => a + p.stack + p.committedTotal, 0n);
     const ctx: HandContext = { startingTotal, actionLimit: opts.actionLimit };
     const startStacks = hand.players.map((p) => ({ seat: p.seat, startStack: p.stack.toString(), bot: bots[p.seat]!.name }));
     push(0, checkState(hand, ctx, 0));
@@ -268,6 +317,23 @@ export function runTableSmoke(opts: SessionOptions): SessionResult {
 
     while (table.hand && table.hand.street !== "complete" && steps < opts.actionLimit) {
       const cur = table.hand;
+
+      // An all-in runout paused for a run-it-twice offer: every contesting player
+      // responds (a single "once" resolves it; all "twice" runs it twice).
+      if (cur.pendingRunout) {
+        const contesting = cur.players.filter((p) => p.status !== "folded").map((p) => p.seat);
+        for (const cseat of contesting) {
+          if (!table.hand?.pendingRunout) break;
+          const u = userBySeat.get(cseat);
+          if (u) table.chooseRunout(u, rng.chance(0.5) ? "twice" : "once");
+        }
+        actions.push({ step: steps, seat: -1, bot: "runout", action: { kind: "runout" } });
+        steps += 1;
+        if (table.hand) push(steps, checkState(table.hand, ctx, steps));
+        if (violations.length && opts.stopOnViolation) break;
+        continue;
+      }
+
       const seat = cur.toAct!;
       const userId = userBySeat.get(seat)!;
 

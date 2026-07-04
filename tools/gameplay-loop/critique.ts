@@ -71,6 +71,10 @@ const COVERAGE_KEYS = [
   "multi-winner",
   "odd-chip",
   "timeout-forced",
+  "bomb-flop",
+  "bomb-river",
+  "straddle",
+  "run-it-twice",
 ] as const;
 
 export function summarize(meta: SessionMeta, records: HandRecord[]): SessionResult {
