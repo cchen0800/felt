@@ -555,11 +555,35 @@ function useSeatBubbles(chat: SeatChat[]): Map<number, SeatChat> {
  * y = its baseline), so it always sits above the player yet never runs off the top or
  * side edges — pods sit tight to the rim and a per-pod bubble would clip there. Kept small.
  */
-function SeatBubble({ m, x, y, width, desktop }: { m: SeatChat; x: number; y: number; width: number; desktop: boolean }) {
+/** The bubble visual (emoji glyph or text bubble + tail) plus its scale-in/rise pop. */
+function BubbleInner({ m, desktop }: { m: SeatChat; desktop: boolean }) {
   const emoji = m.kind === "emoji";
+  return (
+    <motion.div
+      initial={{ scale: 0.4, y: 10 }}
+      animate={{ scale: 1, y: 0 }}
+      exit={{ scale: 0.7, y: -6 }}
+      transition={snappy}
+      style={{ display: "flex", flexDirection: "column", alignItems: "center", transformOrigin: "bottom center" }}
+    >
+      {emoji ? (
+        <span style={{ fontSize: desktop ? 36 : 30, lineHeight: 1, filter: "drop-shadow(0 3px 7px rgba(0,0,0,.55))" }}>{m.text}</span>
+      ) : (
+        <>
+          <div style={{ maxWidth: "100%", padding: "6px 11px", borderRadius: 13, background: "var(--f-elevated)", border: "1px solid var(--f-surface-border)", color: "var(--f-ink)", fontSize: 12.5, fontWeight: 600, lineHeight: 1.3, whiteSpace: "pre-wrap", wordBreak: "break-word", textAlign: "center", boxShadow: "0 8px 22px rgba(0,0,0,.45)" }}>
+            {m.text}
+          </div>
+          <div style={{ width: 8, height: 8, marginTop: -4, background: "var(--f-elevated)", borderRight: "1px solid var(--f-surface-border)", borderBottom: "1px solid var(--f-surface-border)", transform: "rotate(45deg)" }} />
+        </>
+      )}
+    </motion.div>
+  );
+}
+
+function SeatBubble({ m, x, y, width, desktop }: { m: SeatChat; x: number; y: number; width: number; desktop: boolean }) {
   // Outer element owns positioning with a STATIC transform (framer would otherwise
   // clobber a CSS translate the moment it animates scale/y on the same node, un-centering
-  // the bubble). It only fades; the inner node does the scale-in/rise pop.
+  // the bubble). It only fades; BubbleInner does the pop.
   return (
     <motion.div
       initial={{ opacity: 0 }}
@@ -568,31 +592,32 @@ function SeatBubble({ m, x, y, width, desktop }: { m: SeatChat; x: number; y: nu
       transition={{ duration: 0.18 }}
       style={{ position: "absolute", left: x, top: y, width, transform: "translate(-50%,-100%)", transformOrigin: "bottom center", zIndex: 30, pointerEvents: "none" }}
     >
-      <motion.div
-        initial={{ scale: 0.4, y: 10 }}
-        animate={{ scale: 1, y: 0 }}
-        exit={{ scale: 0.7, y: -6 }}
-        transition={snappy}
-        style={{ display: "flex", flexDirection: "column", alignItems: "center", transformOrigin: "bottom center" }}
-      >
-        {emoji ? (
-          <span style={{ fontSize: desktop ? 36 : 30, lineHeight: 1, filter: "drop-shadow(0 3px 7px rgba(0,0,0,.55))" }}>{m.text}</span>
-        ) : (
-          <>
-            <div style={{ maxWidth: "100%", padding: "6px 11px", borderRadius: 13, background: "var(--f-elevated)", border: "1px solid var(--f-surface-border)", color: "var(--f-ink)", fontSize: 12.5, fontWeight: 600, lineHeight: 1.3, whiteSpace: "pre-wrap", wordBreak: "break-word", textAlign: "center", boxShadow: "0 8px 22px rgba(0,0,0,.45)" }}>
-              {m.text}
-            </div>
-            <div style={{ width: 8, height: 8, marginTop: -4, background: "var(--f-elevated)", borderRight: "1px solid var(--f-surface-border)", borderBottom: "1px solid var(--f-surface-border)", transform: "rotate(45deg)" }} />
-          </>
-        )}
-      </motion.div>
+      <BubbleInner m={m} desktop={desktop} />
+    </motion.div>
+  );
+}
+
+/** The hero's own bubble, anchored just ABOVE the hero pod's contents (its big hole
+ *  cards / pill) rather than in the overlay — the hero sits at the bottom with room,
+ *  and a fixed lift would land the bubble on top of the (large) cards. */
+export function HeroBubble({ m, desktop }: { m: SeatChat; desktop: boolean }) {
+  return (
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: 0.18 }}
+      style={{ position: "absolute", bottom: "100%", left: "50%", transform: "translateX(-50%)", width: desktop ? 200 : 150, marginBottom: 8, transformOrigin: "bottom center", zIndex: 30, pointerEvents: "none" }}
+    >
+      <BubbleInner m={m} desktop={desktop} />
     </motion.div>
   );
 }
 
 /** Places each active seat bubble in the table overlay, clamped to stay fully on-table.
- *  `size` is the measured table layer in px; anchors give each seat's fractional centre. */
-function SeatBubbleLayer({ bubbles, anchors, size, desktop }: { bubbles: Map<number, SeatChat>; anchors: SeatAnchor[]; size: { w: number; h: number }; desktop: boolean }) {
+ *  `size` is the measured table layer in px; anchors give each seat's fractional centre.
+ *  `excludeSeat` is the hero, whose bubble is rendered in-pod (above its cards) instead. */
+function SeatBubbleLayer({ bubbles, anchors, size, desktop, excludeSeat }: { bubbles: Map<number, SeatChat>; anchors: SeatAnchor[]; size: { w: number; h: number }; desktop: boolean; excludeSeat: number | null }) {
   if (size.w === 0) return null;
   const width = desktop ? 196 : 132;
   const pad = 8;
@@ -602,6 +627,7 @@ function SeatBubbleLayer({ bubbles, anchors, size, desktop }: { bubbles: Map<num
   return (
     <AnimatePresence>
       {[...bubbles.values()].map((m) => {
+        if (m.seatNo === excludeSeat) return null;
         const a = anchors.find((an) => an.seatNo === m.seatNo);
         if (!a) return null;
         const x = Math.max(pad + half, Math.min(size.w - pad - half, a.fx * size.w));
@@ -798,7 +824,9 @@ export function OvalTable({ view, desktop = false }: { view: TableView; desktop?
   // area; fade the hero's cards + nameplate so they don't collide with it.
   const betTray = useStore((s) => s.betTray);
   // Chat/emoji pop-ups, anchored to each seat's pod (see useSeatBubbles / SeatBubbleLayer).
+  // The hero's own bubble renders in-pod (above its big cards); opponents go in the overlay.
   const bubbles = useSeatBubbles(view.chat ?? []);
+  const heroBubble = hero ? bubbles.get(hero.seatNo) ?? null : null;
 
   // Measure the table layer in pixels so the chip-sweep can animate from each
   // seat's felt position into the pot (the resting chips are placed with %, but
@@ -870,6 +898,7 @@ export function OvalTable({ view, desktop = false }: { view: TableView; desktop?
 
         {hero && (
           <motion.div animate={{ opacity: betTray ? 0 : 1 }} transition={quick} style={{ position: "absolute", bottom: desktop ? "3%" : "3%", left: "50%", transform: "translateX(-50%)", display: "flex", flexDirection: "column", alignItems: "center", gap: desktop ? 10 : 8, pointerEvents: betTray ? "none" : "auto", zIndex: 4 }}>
+            <AnimatePresence>{heroBubble && <HeroBubble key={heroBubble.id} m={heroBubble} desktop={desktop} />}</AnimatePresence>
             <AnimatePresence>
               {hero.hasCards && (
                 <motion.div key="hc" exit={{ opacity: 0, y: 30, scale: 0.6, rotateZ: 6, transition: { duration: 0.55, ease } }} style={{ display: "flex", gap: 10 }}>
@@ -928,7 +957,7 @@ export function OvalTable({ view, desktop = false }: { view: TableView; desktop?
         )}
 
         {/* Chat/emoji pop-ups — drawn last so they float above every pod. */}
-        <SeatBubbleLayer bubbles={bubbles} anchors={anchors} size={size} desktop={desktop} />
+        <SeatBubbleLayer bubbles={bubbles} anchors={anchors} size={size} desktop={desktop} excludeSeat={view.youSeat} />
       </div>
     </div>
   );
