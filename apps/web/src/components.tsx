@@ -59,100 +59,15 @@ function useAwardedStack(stack: number, won: number): number {
   return held && won > 0 ? stack - won : stack;
 }
 
-// ---------------- primitives: numeric input ----------------
-
-/**
- * A number field you can actually edit. It holds the raw text while focused, so
- * you can clear it completely or delete the leading digit to retype (e.g. turn
- * "40" into "25") — clamping to [min,max] only happens on blur, never mid-keystroke.
- * Spread the result onto an <input>; `commit` gets the live number as you type
- * (capped at max so it never exceeds, but never floored to min) and the fully
- * clamped number when you leave the field.
- */
-function useNumericInput(value: number, commit: (n: number) => void, min: number, max?: number) {
-  const [text, setText] = useState(String(value));
-  const editing = useRef(false);
-  // Reflect an external change (e.g. a clamp elsewhere) in only when not mid-edit,
-  // so typing is never yanked out from under the cursor.
-  useEffect(() => {
-    if (!editing.current) setText(String(value));
-  }, [value]);
-  return {
-    value: text,
-    inputMode: "numeric" as const,
-    onFocus: () => {
-      editing.current = true;
-    },
-    onChange: (e: React.ChangeEvent<HTMLInputElement>) => {
-      const digits = e.target.value.replace(/[^0-9]/g, "");
-      setText(digits);
-      if (digits === "") return; // allow an empty field while typing
-      const n = Number(digits);
-      commit(max !== undefined ? Math.min(max, n) : n);
-    },
-    onBlur: () => {
-      editing.current = false;
-      let n = text === "" ? min : Number(text);
-      n = Math.max(min, max !== undefined ? Math.min(max, n) : n);
-      commit(n);
-      setText(String(n));
-    },
-  };
-}
-
 // ---------------- money ----------------
 // Every chip amount is stored as an integer number of CENTS (so $0.25/$0.50
 // blinds are exact and the engine still works in whole units). The UI shows them
-// as dollars via `usd`, and money is entered in dollars via `useMoneyInput`.
+// as dollars via `usd`; amounts are picked with chips/steppers, never typed.
 
 /** Cents → dollar string: 4000→"$40", 25→"$0.25", 150→"$1.50", 4025→"$40.25". */
 function usd(cents: number): string {
   const v = cents / 100;
   return "$" + (Number.isInteger(v) ? v.toLocaleString() : v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
-}
-
-/** Canonical editable text for a cent amount (drops trailing .00). */
-function centsToStr(cents: number): string {
-  return cents % 100 === 0 ? String(cents / 100) : (cents / 100).toFixed(2);
-}
-
-/**
- * Like useNumericInput, but the value is a DOLLAR amount stored as integer cents.
- * Accepts a decimal point + up to two places, holds the raw text while focused
- * (clearable), and clamps to [minCents,maxCents] on blur. `commit` receives cents.
- */
-function useMoneyInput(cents: number, commit: (c: number) => void, minCents: number, maxCents?: number) {
-  const [text, setText] = useState(() => centsToStr(cents));
-  const editing = useRef(false);
-  useEffect(() => {
-    if (!editing.current) setText(centsToStr(cents));
-  }, [cents]);
-  const toCents = (s: string) => Math.round(parseFloat(s) * 100);
-  return {
-    value: text,
-    inputMode: "decimal" as const,
-    onFocus: () => {
-      editing.current = true;
-    },
-    onChange: (e: React.ChangeEvent<HTMLInputElement>) => {
-      // Keep digits and a single dot, capped at two decimal places.
-      let v = e.target.value.replace(/[^0-9.]/g, "");
-      const dot = v.indexOf(".");
-      if (dot !== -1) v = v.slice(0, dot + 1) + v.slice(dot + 1).replace(/\./g, "").slice(0, 2);
-      setText(v);
-      if (v === "" || v === ".") return; // allow a partial/empty field while typing
-      const c = toCents(v);
-      if (!Number.isNaN(c)) commit(maxCents !== undefined ? Math.min(maxCents, c) : c);
-    },
-    onBlur: () => {
-      editing.current = false;
-      const parsed = text === "" || text === "." ? minCents : toCents(text);
-      const base = Number.isNaN(parsed) ? minCents : parsed;
-      const c = Math.max(minCents, maxCents !== undefined ? Math.min(maxCents, base) : base);
-      commit(c);
-      setText(centsToStr(c));
-    },
-  };
 }
 
 // ---------------- cards ----------------
@@ -1046,7 +961,7 @@ export function Dock({ view, onSettle, onSummary, onHost, desktop = false }: { v
           swapping the whole dock to a separate screen — the Fold/Call row never moves. */}
       <AnimatePresence>
         {raising && legal.canRaise && (
-          <RaiseTray view={view} amt={amt} setAmt={setAmt} min={min} max={max} onClose={() => setRaising(false)} onInteract={() => setArmed(true)} />
+          <RaiseTray view={view} amt={amt} setAmt={setAmt} min={min} max={max} onInteract={() => setArmed(true)} />
         )}
       </AnimatePresence>
       {view.lastCall && (
@@ -1069,10 +984,13 @@ export function Dock({ view, onSettle, onSummary, onHost, desktop = false }: { v
 }
 
 /**
- * The bet-sizing display — an anchored popover that pops up ABOVE the action row
- * (see `Dock`). It's a controlled component: the amount + confirm live in `Dock`
- * (the row's Raise button relabels to "Raise to X"), so this only renders the
- * readout, slider, and preset chips. No screen switch — the Fold/Call row stays put.
+ * The bet-sizing tray — an anchored popover above the action row (see `Dock`).
+ * Controlled: the amount + confirm live in `Dock` (its Raise button relabels to
+ * "Raise to X"), so this renders the readout, ±BB nudges, pot-relative presets,
+ * and a pot-relative slider. The slider's scale devotes ~78% of the track to the
+ * useful min→2×pot range and compresses the deep-stack tail, so the sizing you
+ * actually reach for gets the resolution. No screen switch — the Fold/Call row
+ * stays put.
  */
 function RaiseTray({
   view,
@@ -1080,7 +998,6 @@ function RaiseTray({
   setAmt,
   min,
   max,
-  onClose,
   onInteract,
 }: {
   view: TableView;
@@ -1088,35 +1005,95 @@ function RaiseTray({
   setAmt: (n: number) => void;
   min: number;
   max: number;
-  onClose: () => void;
   onInteract?: () => void;
 }) {
   const trackRef = useRef<HTMLDivElement | null>(null);
+  const step = Math.max(1, view.bigBlind);
   const clamp = (v: number) => Math.max(min, Math.min(max, v));
   // Presets land on big-blind multiples like the slider (a pot of $12.37 must
   // not produce a $6.19 bet), still clamped to the legal [min, max].
-  const snap = (v: number) => {
-    const step = Math.max(1, view.bigBlind);
-    return clamp(Math.round(v / step) * step);
-  };
-  // A pot-size raise is raise-TO = currentBet + (pot as it stands after you call).
-  // `view.pot` already contains every live bet including yours, so only the call
-  // is missing from it. (The old `currentBet + pot` undershot preflop and
-  // overshot postflop.)
-  const toCall = Math.max(0, view.currentBet - (view.seats.find((s) => s.isYou)?.committedThisRound ?? 0));
-  const fillPct = max > min ? ((amt - min) / (max - min)) * 100 : 0;
+  const snap = (v: number) => clamp(Math.round(v / step) * step);
 
+  // The pot AS IT STANDS AFTER YOU CALL — the base every pot-relative size
+  // multiplies. `view.pot` already contains every live bet including yours, so
+  // only your call is missing. A pot-size raise-TO = currentBet + that pot.
+  const toCall = Math.max(0, view.currentBet - (view.seats.find((s) => s.isYou)?.committedThisRound ?? 0));
+  const potInc = view.pot + toCall;
+  const raiseTo = (mult: number) => view.currentBet + potInc * mult;
+  const potTo = raiseTo(1);
+  const twoPotTo = raiseTo(2);
+
+  // Slider anchors in raise-TO space as [value, track%]. Kept strictly
+  // increasing by only adding a landmark when it sits inside the open interval,
+  // so a short stack whose all-in falls below 2×pot — or even below pot —
+  // degrades gracefully toward a linear track.
+  const anchors: [number, number][] = [[min, 0]];
+  if (potTo > anchors[anchors.length - 1][0] && potTo < max) anchors.push([potTo, 55]);
+  if (twoPotTo > anchors[anchors.length - 1][0] && twoPotTo < max) anchors.push([twoPotTo, 78]);
+  anchors.push([max, 100]);
+  const posOf = (v: number) => {
+    if (v <= anchors[0][0]) return 0;
+    for (let i = 0; i < anchors.length - 1; i++) {
+      const [v0, p0] = anchors[i];
+      const [v1, p1] = anchors[i + 1];
+      if (v <= v1) return v1 === v0 ? p1 : p0 + ((v - v0) / (v1 - v0)) * (p1 - p0);
+    }
+    return 100;
+  };
+  const valOf = (p: number) => {
+    if (p <= 0) return anchors[0][0];
+    for (let i = 0; i < anchors.length - 1; i++) {
+      const [v0, p0] = anchors[i];
+      const [v1, p1] = anchors[i + 1];
+      if (p <= p1) return p1 === p0 ? v1 : v0 + ((p - p0) / (p1 - p0)) * (v1 - v0);
+    }
+    return max;
+  };
+
+  const fillPct = posOf(amt);
+  const dragging = useRef(false);
   const fromEvent = (clientX: number) => {
     const el = trackRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
     const pct = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
-    // Snap to big-blind increments (was a hard-coded 20 — brutally coarse at low stakes,
-    // e.g. a 1/2 table couldn't size a 5/6/8 raise). Scales with the table's blinds.
-    const step = Math.max(1, view.bigBlind);
-    setAmt(clamp(Math.round((min + pct * (max - min)) / step) * step));
+    setAmt(snap(valOf(pct * 100)));
   };
-  const dragging = useRef(false);
+
+  // Readout subtitle: how big the RAISE is as a fraction of the pot, plus the
+  // absolute depth in big blinds — the two numbers a player sizes against.
+  const potMult = potInc > 0 ? (amt - view.currentBet) / potInc : 0;
+  const bbDeep = amt / step;
+  const multStr = potInc > 0 ? (potMult < 1 ? potMult.toFixed(2).replace(/0$/, "") : potMult.toFixed(1).replace(/\.0$/, "")) + "× pot" : "";
+  const bbStr = (Number.isInteger(bbDeep) ? bbDeep : bbDeep.toFixed(1)) + " BB";
+  const sub = [multStr, bbStr].filter(Boolean).join(" · ");
+
+  const presets: { label: string; v: number }[] = [
+    { label: "⅓", v: raiseTo(1 / 3) },
+    { label: "½", v: raiseTo(0.5) },
+    { label: "¾", v: raiseTo(0.75) },
+    { label: "Pot", v: potTo },
+    { label: "1½×", v: raiseTo(1.5) },
+    { label: "2×", v: twoPotTo },
+    { label: "Max", v: max },
+  ];
+  const ticks = [
+    { label: "½", v: raiseTo(0.5) },
+    { label: "Pot", v: potTo },
+    { label: "2×", v: twoPotTo },
+    { label: "All-in", v: max },
+  ].filter((t) => t.v >= min && t.v <= max);
+
+  const nudge = (dir: 1 | -1) => (
+    <motion.button
+      whileTap={tap}
+      onClick={() => setAmt(snap(amt + dir * step))}
+      aria-label={dir > 0 ? "Increase bet" : "Decrease bet"}
+      style={{ width: 40, height: 40, flex: "none", borderRadius: 12, border: "1px solid var(--f-surface-border)", background: "var(--f-surface)", color: "var(--f-ink)", fontSize: 22, lineHeight: 1, cursor: "pointer" }}
+    >
+      {dir > 0 ? "＋" : "−"}
+    </motion.button>
+  );
 
   return (
     <motion.div
@@ -1124,8 +1101,8 @@ function RaiseTray({
       initial="initial"
       animate="animate"
       exit="exit"
-      // Any interaction with the tray (slider drag, preset tap) proves the raise
-      // is deliberate — the Dock uses this to arm the confirm immediately.
+      // Any interaction with the tray (slider drag, preset/nudge tap) proves the
+      // raise is deliberate — the Dock uses this to arm the confirm immediately.
       onPointerDownCapture={onInteract}
       style={{
         position: "absolute",
@@ -1139,42 +1116,56 @@ function RaiseTray({
         background: "var(--f-elevated)",
         border: "1px solid var(--f-surface-border)",
         borderRadius: 18,
-        padding: "12px 16px 18px",
+        padding: "16px 18px",
         boxShadow: "0 -12px 40px rgba(0,0,0,.6)",
         zIndex: 5,
       }}
     >
-      <motion.div variants={betTrayRowV} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 6 }}>
-        <div style={{ fontSize: 26, fontWeight: 800, color: "var(--f-accent)", fontFamily: "var(--f-num-font)" }}>{usd(amt)}</div>
-        <motion.button whileTap={tap} onClick={onClose} aria-label="Cancel raise" style={{ background: "none", border: "none", color: "var(--f-muted)", fontSize: 22, lineHeight: 1, cursor: "pointer", padding: "2px 6px" }}>
-          ×
-        </motion.button>
-      </motion.div>
-      <motion.div variants={betTrayRowV} style={{ position: "relative", height: 60 }}>
-        <div style={{ position: "absolute", top: 0, left: 3, fontSize: 11, color: "var(--f-faint)", fontWeight: 600 }}>Min</div>
-        <div style={{ position: "absolute", top: 0, right: 3, fontSize: 11, color: "var(--f-faint)", fontWeight: 600 }}>All-in</div>
-        <div style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: 34, borderRadius: 13, background: "var(--f-slider-track)", border: "1px solid var(--f-surface-border)" }} />
-        <div style={{ position: "absolute", left: 4, right: 4, bottom: 0, height: 34, borderRadius: 11, overflow: "hidden" }}>
-          <div style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: `${fillPct}%`, background: "var(--f-slider-fill)", opacity: 0.5 }} />
+      <motion.div variants={betTrayRowV} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16, marginBottom: 14 }}>
+        <div style={{ display: "flex", alignItems: "baseline", gap: 11, minWidth: 0 }}>
+          <span style={{ fontSize: 32, fontWeight: 800, fontFamily: "var(--f-num-font)", color: "var(--f-accent)", lineHeight: 1 }}>{usd(amt)}</span>
+          {sub && <span style={{ fontSize: 12.5, color: "var(--f-muted)", fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{sub}</span>}
         </div>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flex: "none" }}>
+          {nudge(-1)}
+          {nudge(1)}
+        </div>
+      </motion.div>
+
+      <motion.div variants={betTrayRowV} style={{ display: "flex", gap: 6, marginBottom: 16 }}>
+        {presets.map((p) => {
+          const active = Math.abs(amt - snap(p.v)) < step / 2;
+          return (
+            <motion.button
+              key={p.label}
+              whileTap={tap}
+              onClick={() => setAmt(snap(p.v))}
+              style={{ flex: 1, minWidth: 0, padding: "10px 0", borderRadius: 11, cursor: "pointer", fontFamily: "inherit", fontSize: 12.5, fontWeight: 700, border: active ? "1px solid transparent" : "1px solid var(--f-surface-border)", background: active ? "var(--f-accent)" : "transparent", color: active ? "var(--f-accent-ink)" : "var(--f-ink)" }}
+            >
+              {p.label}
+            </motion.button>
+          );
+        })}
+      </motion.div>
+
+      <motion.div variants={betTrayRowV} style={{ position: "relative", height: 54 }}>
         <div
           ref={trackRef}
-          style={{ position: "absolute", left: 16, right: 16, bottom: 0, height: 34, cursor: "pointer", touchAction: "none" }}
+          style={{ position: "absolute", left: 0, right: 0, top: 14, height: 34, cursor: "pointer", touchAction: "none" }}
           onPointerDown={(e) => { dragging.current = true; e.currentTarget.setPointerCapture(e.pointerId); fromEvent(e.clientX); }}
           onPointerMove={(e) => dragging.current && fromEvent(e.clientX)}
-          onPointerUp={(e) => { dragging.current = false; e.currentTarget.releasePointerCapture(e.pointerId); }}
+          onPointerUp={(e) => { dragging.current = false; try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* capture already released */ } }}
         >
-          <div style={{ position: "absolute", bottom: 42, left: `${fillPct}%`, transform: "translateX(-50%)", background: "var(--f-bubble-bg)", color: "var(--f-bubble-ink)", fontSize: 13, fontWeight: 700, fontFamily: "var(--f-num-font)", padding: "6px 11px", borderRadius: 10, whiteSpace: "nowrap", pointerEvents: "none" }}>
-            {usd(amt)}
-          </div>
-          <div style={{ position: "absolute", bottom: 4, left: `${fillPct}%`, transform: "translateX(-50%)", width: 28, height: 26, borderRadius: 9, background: "var(--f-thumb)", boxShadow: "0 2px 8px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.4)", pointerEvents: "none" }} />
+          <div style={{ position: "absolute", left: 0, right: 0, top: 0, height: 34, borderRadius: 13, background: "var(--f-slider-track)", border: "1px solid var(--f-surface-border)" }} />
+          <div style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: `${fillPct}%`, borderRadius: "13px 0 0 13px", background: "var(--f-slider-fill)", opacity: 0.85 }} />
+          <div style={{ position: "absolute", top: -3, left: `${fillPct}%`, transform: "translateX(-50%)", width: 20, height: 40, borderRadius: 8, background: "var(--f-thumb)", boxShadow: "0 2px 8px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.4)", pointerEvents: "none" }} />
+          {ticks.map((t) => (
+            <div key={t.label} style={{ position: "absolute", left: `${posOf(t.v)}%`, top: 0, bottom: 0, pointerEvents: "none" }}>
+              <div style={{ position: "absolute", left: 0, top: 6, width: 2, height: 22, marginLeft: -1, background: "var(--f-tick)", borderRadius: 2 }} />
+              <div style={{ position: "absolute", left: 0, top: 36, transform: "translateX(-50%)", fontSize: 9.5, fontWeight: 700, color: "var(--f-faint)", whiteSpace: "nowrap" }}>{t.label}</div>
+            </div>
+          ))}
         </div>
-      </motion.div>
-      <motion.div variants={betTrayRowV} style={{ display: "flex", gap: 7, marginTop: 12 }}>
-        <Chip label="Min" onClick={() => setAmt(min)} />
-        <Chip label="½ Pot" onClick={() => setAmt(snap(view.currentBet + (view.pot + toCall) / 2))} />
-        <Chip label="Pot" onClick={() => setAmt(snap(view.currentBet + view.pot + toCall))} />
-        <Chip label="All-in" onClick={() => setAmt(max)} />
       </motion.div>
     </motion.div>
   );
@@ -1458,9 +1449,8 @@ function LastSessionCard() {
  * a new one and your last-session result. Each card is the join surface — take a
  * seat (→ buy-in) or watch instead — with the ⋮ menu for invite links / delete.
  */
-export function Home({ desktop = false }: { desktop?: boolean }) {
+export function Home({ desktop = false, onCreate }: { desktop?: boolean; onCreate: () => void }) {
   const lobby = useStore((s) => s.lobby);
-  const [creating, setCreating] = useState(false);
   return (
     <div style={{ flex: 1, position: "relative", zIndex: 2, overflowY: "auto", padding: desktop ? "10px 24px 34px" : "10px 20px 28px" }}>
       <div style={{ maxWidth: desktop ? 760 : 620, margin: "0 auto", display: "flex", flexDirection: "column", gap: 18 }}>
@@ -1471,7 +1461,7 @@ export function Home({ desktop = false }: { desktop?: boolean }) {
 
         <motion.div variants={staggerV} initial="initial" animate="animate" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
           <AnimatePresence mode="popLayout">
-            {lobby !== null && lobby.length === 0 && !creating && (
+            {lobby !== null && lobby.length === 0 && (
               <motion.div key="empty" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} style={{ textAlign: "center", color: "var(--f-faint)", fontSize: 14, padding: "36px 0 20px" }}>
                 No live tables yet — start one below.
               </motion.div>
@@ -1484,23 +1474,13 @@ export function Home({ desktop = false }: { desktop?: boolean }) {
 
         <div style={{ height: 1, background: "var(--f-surface-border)" }} />
 
-        <AnimatePresence mode="wait">
-          {creating ? (
-            <CreateForm key="create" onClose={() => setCreating(false)} />
-          ) : (
-            <motion.button
-              key="new"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              whileTap={tap}
-              onClick={() => setCreating(true)}
-              style={{ width: "100%", padding: "15px 0", borderRadius: 14, border: "1px dashed var(--f-surface-border)", cursor: "pointer", fontFamily: "inherit", fontSize: 14, fontWeight: 600, background: "transparent", color: "var(--f-ink)" }}
-            >
-              ＋&nbsp;&nbsp;Start a new table
-            </motion.button>
-          )}
-        </AnimatePresence>
+        <motion.button
+          whileTap={tap}
+          onClick={onCreate}
+          style={{ width: "100%", padding: "15px 0", borderRadius: 14, border: "1px dashed var(--f-surface-border)", cursor: "pointer", fontFamily: "inherit", fontSize: 14, fontWeight: 600, background: "transparent", color: "var(--f-ink)" }}
+        >
+          ＋&nbsp;&nbsp;Start a new table
+        </motion.button>
 
         <LastSessionCard />
       </div>
@@ -1644,8 +1624,67 @@ function TableCard({ t }: { t: LobbyTableView }) {
   );
 }
 
-function CreateForm({ onClose }: { onClose: () => void }) {
-  // Money is in CENTS ($1 = 100). Defaults: $1/$2 blinds, $40–$200 buy-in.
+/** A pill chip for the blinds presets — accent-filled when it's the picked one. */
+function ChipButton({ label, active, onClick }: { label: string; active: boolean; onClick: () => void }) {
+  return (
+    <motion.button whileTap={tap} onClick={onClick} style={{ padding: "9px 13px", borderRadius: 11, cursor: "pointer", fontFamily: "inherit", fontSize: 13, fontWeight: 700, border: active ? "1px solid transparent" : "1px solid var(--f-surface-border)", background: active ? "var(--f-accent)" : "transparent", color: active ? "var(--f-accent-ink)" : "var(--f-ink)", whiteSpace: "nowrap" }}>
+      {label}
+    </motion.button>
+  );
+}
+
+/** A numeric chip (max-seats picker) that flexes to share a row equally. */
+function SeatChip({ n, active, onClick }: { n: number; active: boolean; onClick: () => void }) {
+  return (
+    <motion.button whileTap={tap} onClick={onClick} style={{ flex: 1, padding: "10px 0", borderRadius: 10, cursor: "pointer", fontFamily: "var(--f-num-font)", fontSize: 14, fontWeight: 700, border: active ? "1px solid transparent" : "1px solid var(--f-surface-border)", background: active ? "var(--f-accent)" : "transparent", color: active ? "var(--f-accent-ink)" : "var(--f-ink)" }}>
+      {n}
+    </motion.button>
+  );
+}
+
+/** A small square −/＋ button for the buy-in steppers. */
+function StepBtn({ dir, onClick }: { dir: 1 | -1; onClick: () => void }) {
+  return (
+    <motion.button whileTap={tap} onClick={onClick} aria-label={dir > 0 ? "Increase" : "Decrease"} style={{ width: 34, height: 34, flex: "none", borderRadius: 10, border: "1px solid var(--f-surface-border)", background: "var(--f-bg)", color: "var(--f-ink)", fontSize: 19, cursor: "pointer", lineHeight: 1 }}>
+      {dir > 0 ? "＋" : "−"}
+    </motion.button>
+  );
+}
+
+/** A buy-in bound as a stepper card: −/＋ around the dollar value + BB depth. */
+function BuyStepper({ label, cents, sub, onDown, onUp }: { label: string; cents: number; sub: string; onDown: () => void; onUp: () => void }) {
+  return (
+    <div style={{ flex: 1, minWidth: 0, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 14, padding: "12px 13px" }}>
+      <div style={{ fontSize: 11, color: "var(--f-faint)", fontWeight: 600, marginBottom: 8 }}>{label}</div>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+        <StepBtn dir={-1} onClick={onDown} />
+        <div style={{ textAlign: "center", minWidth: 0 }}>
+          <div style={{ fontSize: 18, fontWeight: 800, fontFamily: "var(--f-num-font)", color: "var(--f-ink)", lineHeight: 1 }}>{usd(cents)}</div>
+          <div style={{ fontSize: 10.5, color: "var(--f-faint)", marginTop: 3 }}>{sub}</div>
+        </div>
+        <StepBtn dir={1} onClick={onUp} />
+      </div>
+    </div>
+  );
+}
+
+/** An uppercase field label with an optional right-aligned readout. */
+function FieldLabel({ children, right }: { children: React.ReactNode; right?: React.ReactNode }) {
+  return (
+    <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", marginBottom: 9, gap: 10 }}>
+      <span style={{ fontSize: 11, fontWeight: 700, letterSpacing: 0.5, color: "var(--f-faint)", textTransform: "uppercase" }}>{children}</span>
+      {right}
+    </div>
+  );
+}
+
+/**
+ * The "New table" screen: pick a name, blinds (preset chips), max seats, and a
+ * buy-in range (stepper cards showing BB depth), optionally seating bots. On
+ * desktop a live Preview card sits alongside; on mobile it's a single column.
+ * Money is in CENTS ($1 = 100). Defaults: $1/$2 blinds, 20–100 BB buy-in.
+ */
+export function CreateForm({ desktop = false, onDone }: { desktop?: boolean; onDone: () => void }) {
   const [name, setName] = useState("");
   const [sb, setSb] = useState(100);
   const [bb, setBb] = useState(200);
@@ -1654,6 +1693,7 @@ function CreateForm({ onClose }: { onClose: () => void }) {
   const [maxBuy, setMaxBuy] = useState(20000);
   const [bots, setBots] = useState<BotStyle[]>([]);
   const maxBots = Math.max(0, seats - 1); // always leave a seat for the creator
+  const buyStep = Math.max(bb, 1000); // step by a big blind, but never finer than $10
 
   const err = !name.trim()
     ? "Give your table a name"
@@ -1669,120 +1709,191 @@ function CreateForm({ onClose }: { onClose: () => void }) {
     if (err) return;
     const seated = bots.slice(0, maxBots);
     createTable({ name: name.trim(), smallBlind: sb, bigBlind: bb, maxSeats: seats, minBuyIn: minBuy, maxBuyIn: maxBuy, bots: seated.length ? seated : undefined });
-    onClose();
+    onDone();
   };
 
-  return (
-    <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} transition={soft} style={{ overflow: "hidden" }}>
-      <div style={{ background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 16, padding: 16 }}>
-      <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 12, color: "var(--f-ink)" }}>New table</div>
-      <input
-        autoFocus
-        value={name}
-        maxLength={40}
-        placeholder="Table name (e.g. Friday Night)"
-        onChange={(e) => setName(e.target.value)}
-        style={{ width: "100%", background: "var(--f-bg)", border: "1px solid var(--f-surface-border)", borderRadius: 11, color: "var(--f-ink)", padding: "11px 12px", fontSize: 15, outline: "none", marginBottom: 12 }}
-      />
-      <div style={{ display: "flex", gap: 10, marginBottom: 10 }}>
-        <MoneyField label="Small blind" cents={sb} min={1} onChange={setSb} />
-        <MoneyField label="Big blind" cents={bb} min={1} onChange={setBb} />
-        <NumberField label="Max seats" value={seats} min={2} max={9} onChange={setSeats} />
-      </div>
-      <div style={{ display: "flex", gap: 10 }}>
-        <MoneyField label="Min buy-in" cents={minBuy} min={1} onChange={setMinBuy} />
-        <MoneyField label="Max buy-in" cents={maxBuy} min={1} onChange={setMaxBuy} />
-      </div>
+  // Blinds presets in cents. Picking one rescales the buy-in range to keep the
+  // same BB depth, so switching stakes never lands you on a min-below-blind error.
+  const STAKES: [number, number][] = [
+    [500, 1000], [1000, 2000], [2500, 5000], [5000, 10000], [10000, 20000], [25000, 50000],
+  ];
+  const pickStake = (s: number, b: number) => {
+    const minBB = Math.max(1, Math.round(minBuy / bb));
+    const maxBB = Math.max(minBB, Math.round(maxBuy / bb));
+    setSb(s);
+    setBb(b);
+    setMinBuy(minBB * b);
+    setMaxBuy(maxBB * b);
+  };
+  const pickSeats = (n: number) => {
+    setSeats(n);
+    setBots((b) => b.slice(0, Math.max(0, n - 1)));
+  };
 
-      {/* Optional: seat computer opponents the moment the table is created. */}
-      <div style={{ marginTop: 16 }}>
-        <div style={{ display: "flex", alignItems: "baseline", justifyContent: "space-between", marginBottom: 8 }}>
-          <span style={{ fontSize: 11, color: "var(--f-faint)", fontWeight: 600 }}>Bots (optional)</span>
-          <span style={{ fontSize: 11, color: "var(--f-muted)", fontFamily: "var(--f-num-font)" }}>{Math.min(bots.length, maxBots)}/{maxBots}</span>
-        </div>
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 7 }}>
-          {BOT_STYLE_META.map((m) => {
-            const full = bots.length >= maxBots;
-            return (
-              <motion.button
-                key={m.id}
-                type="button"
-                whileTap={full ? undefined : tap}
-                disabled={full}
-                onClick={() => setBots((b) => [...b, m.id])}
-                title={m.blurb}
-                style={{ padding: "8px 11px", borderRadius: 10, background: "transparent", border: "1px solid var(--f-surface-border)", color: "var(--f-ink)", fontSize: 12, fontWeight: 600, cursor: full ? "default" : "pointer", opacity: full ? 0.4 : 1 }}
-              >
-                + {m.label}
-              </motion.button>
-            );
-          })}
-        </div>
-        <AnimatePresence>
-          {bots.length > 0 && (
-            <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: "auto" }} exit={{ opacity: 0, height: 0 }} style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10, overflow: "hidden" }}>
-              {bots.map((id, i) => {
-                const meta = BOT_STYLE_META.find((m) => m.id === id)!;
-                return (
-                  <motion.button key={i} layout type="button" whileTap={tap} onClick={() => setBots((b) => b.filter((_, j) => j !== i))} style={{ display: "flex", alignItems: "center", gap: 6, padding: "5px 9px", borderRadius: 99, background: "var(--f-acting-bg)", border: "var(--f-acting-border)", color: "var(--f-ink)", fontSize: 12, fontWeight: 600, cursor: "pointer" }}>
-                    {meta.label} <span style={{ color: "var(--f-muted)", fontSize: 15, lineHeight: 1 }}>×</span>
-                  </motion.button>
-                );
-              })}
-            </motion.div>
-          )}
-        </AnimatePresence>
-      </div>
+  const blindsStr = `${usd(sb)} / ${usd(bb)}`;
+  const buyDepthStr = `${Math.round(minBuy / bb)}–${Math.round(maxBuy / bb)} BB deep`;
 
-      <AnimatePresence mode="wait">
-        {err && <motion.div key={err} initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} style={{ color: "#e2726b", fontSize: 12, marginTop: 12 }}>{err}</motion.div>}
-      </AnimatePresence>
-      <div style={{ display: "flex", gap: 10, marginTop: 16 }}>
-        <motion.button whileTap={tap} onClick={onClose} style={{ flex: 1, padding: "13px 0", borderRadius: 13, background: "transparent", border: "1px solid var(--f-surface-border)", color: "var(--f-muted)", fontSize: 14, fontWeight: 600, cursor: "pointer" }}>
-          Cancel
-        </motion.button>
-        <div style={{ flex: 2 }}>
-          <PrimaryBtn disabled={!!err} label="Create table" onClick={submit} />
-        </div>
-      </div>
-      </div>
-    </motion.div>
+  const nameInput = (
+    <input value={name} maxLength={40} placeholder="Friday Night" onChange={(e) => setName(e.target.value)} style={{ width: "100%", background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 12, color: "var(--f-ink)", padding: "13px 14px", fontSize: 15, fontFamily: "inherit", outline: "none" }} />
   );
-}
-
-function NumberField({ label, value, onChange, min = 1, max }: { label: string; value: number; onChange: (v: number) => void; min?: number; max?: number }) {
-  const num = useNumericInput(value, onChange, min, max);
-  return (
-    <label style={{ display: "flex", flexDirection: "column", gap: 5, flex: 1, minWidth: 88 }}>
-      <span style={{ fontSize: 11, color: "var(--f-faint)", fontWeight: 600 }}>{label}</span>
-      <input
-        {...num}
-        style={{ width: "100%", background: "var(--f-bg)", border: "1px solid var(--f-surface-border)", borderRadius: 10, color: "var(--f-ink)", padding: "10px 11px", fontSize: 14, fontFamily: "var(--f-num-font)", outline: "none" }}
-      />
-    </label>
+  const stakeChips = (
+    <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+      {STAKES.map(([s, b]) => (
+        <ChipButton key={`${s}-${b}`} label={`${usd(s)} / ${usd(b)}`} active={sb === s && bb === b} onClick={() => pickStake(s, b)} />
+      ))}
+    </div>
   );
-}
-
-/** A labeled DOLLAR field (stored as cents) with a leading $ — for blinds + buy-ins. */
-function MoneyField({ label, cents, onChange, min = 1, max }: { label: string; cents: number; onChange: (c: number) => void; min?: number; max?: number }) {
-  const m = useMoneyInput(cents, onChange, min, max);
-  return (
-    <label style={{ display: "flex", flexDirection: "column", gap: 5, flex: 1, minWidth: 88 }}>
-      <span style={{ fontSize: 11, color: "var(--f-faint)", fontWeight: 600 }}>{label}</span>
-      <div style={{ display: "flex", alignItems: "center", background: "var(--f-bg)", border: "1px solid var(--f-surface-border)", borderRadius: 10 }}>
-        <span style={{ paddingLeft: 11, color: "var(--f-faint)", fontSize: 14, fontFamily: "var(--f-num-font)" }}>$</span>
-        <input
-          {...m}
-          style={{ width: "100%", minWidth: 0, background: "transparent", border: "none", color: "var(--f-ink)", padding: "10px 11px 10px 3px", fontSize: 14, fontFamily: "var(--f-num-font)", outline: "none" }}
-        />
+  const seatChips = (
+    <div style={{ display: "flex", gap: 6 }}>
+      {[2, 3, 4, 5, 6, 7, 8, 9].map((n) => (
+        <SeatChip key={n} n={n} active={seats === n} onClick={() => pickSeats(n)} />
+      ))}
+    </div>
+  );
+  const buyFields = (
+    <>
+      <BuyStepper label="Minimum" cents={minBuy} sub={`${Math.round(minBuy / bb)} BB`} onDown={() => setMinBuy(Math.max(bb, minBuy - buyStep))} onUp={() => setMinBuy(Math.min(maxBuy, minBuy + buyStep))} />
+      <BuyStepper label="Maximum" cents={maxBuy} sub={`${Math.round(maxBuy / bb)} BB`} onDown={() => setMaxBuy(Math.max(minBuy, maxBuy - buyStep))} onUp={() => setMaxBuy(maxBuy + buyStep)} />
+    </>
+  );
+  const botsLabel = (
+    <>
+      Bots <span style={{ fontWeight: 500, textTransform: "none", letterSpacing: 0 }}>· optional</span>
+    </>
+  );
+  const botCount = (
+    <span style={{ fontSize: 11, color: "var(--f-muted)", fontFamily: "var(--f-num-font)" }}>{Math.min(bots.length, maxBots)} / {maxBots}</span>
+  );
+  const botAdders = (
+    <div style={{ display: "flex", flexWrap: "wrap", gap: 7 }}>
+      {BOT_STYLE_META.map((m) => {
+        const full = bots.length >= maxBots;
+        return (
+          <motion.button key={m.id} type="button" whileTap={full ? undefined : tap} disabled={full} onClick={() => setBots((b) => [...b, m.id])} title={m.blurb} style={{ padding: "8px 12px", borderRadius: 10, background: "transparent", border: "1px solid var(--f-surface-border)", color: "var(--f-ink)", fontSize: 12.5, fontWeight: 600, cursor: full ? "default" : "pointer", opacity: full ? 0.35 : 1, fontFamily: "inherit" }}>
+            + {m.label}
+          </motion.button>
+        );
+      })}
+    </div>
+  );
+  const seatedBots =
+    bots.length > 0 ? (
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
+        {bots.map((id, i) => {
+          const m = BOT_STYLE_META.find((x) => x.id === id)!;
+          return (
+            <motion.button key={i} layout type="button" whileTap={tap} onClick={() => setBots((b) => b.filter((_, j) => j !== i))} style={{ display: "flex", alignItems: "center", gap: 6, padding: "5px 10px", borderRadius: 99, background: "var(--f-acting-bg)", border: "var(--f-acting-border)", color: "var(--f-ink)", fontSize: 12, fontWeight: 600, cursor: "pointer", fontFamily: "inherit" }}>
+              {m.label} <span style={{ color: "var(--f-muted)", fontSize: 15, lineHeight: 1 }}>×</span>
+            </motion.button>
+          );
+        })}
       </div>
-    </label>
+    ) : (
+      <div style={{ fontSize: 12, color: "var(--f-faint)", marginTop: 10 }}>No bots — invite friends to fill the seats.</div>
+    );
+
+  // Desktop: two columns — inputs on the left, live preview + bots on the right.
+  if (desktop) {
+    return (
+      <div style={{ flex: 1, position: "relative", zIndex: 2, overflowY: "auto", padding: "16px 32px 26px" }}>
+        <div style={{ maxWidth: 920, margin: "0 auto" }}>
+          <div style={{ margin: "4px 0 22px" }}>
+            <div style={{ fontSize: 27, fontWeight: 800, letterSpacing: -0.6, fontFamily: "var(--f-brand-font)", fontStyle: "var(--f-brand-style)", color: "var(--f-brand-color)" }}>New table</div>
+            <div style={{ fontSize: 13, color: "var(--f-muted)", marginTop: 3 }}>Set the stakes and seats for your home game.</div>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "1.25fr .95fr", gap: 26, alignItems: "start" }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: 22 }}>
+              <div>
+                <FieldLabel>Table name</FieldLabel>
+                {nameInput}
+              </div>
+              <div>
+                <FieldLabel right={<span style={{ fontSize: 13, fontWeight: 700, fontFamily: "var(--f-num-font)", color: "var(--f-accent)" }}>{blindsStr}</span>}>Blinds</FieldLabel>
+                {stakeChips}
+              </div>
+              <div>
+                <FieldLabel>Max seats</FieldLabel>
+                {seatChips}
+              </div>
+              <div>
+                <FieldLabel right={<span style={{ fontSize: 12, color: "var(--f-muted)", fontFamily: "var(--f-num-font)" }}>{buyDepthStr}</span>}>Buy-in range</FieldLabel>
+                <div style={{ display: "flex", gap: 12 }}>{buyFields}</div>
+              </div>
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+              <div style={{ background: "var(--f-elevated)", border: "1px solid var(--f-surface-border)", borderRadius: 18, padding: 17 }}>
+                <div style={{ fontSize: 10.5, fontWeight: 700, letterSpacing: 0.6, color: "var(--f-faint)", marginBottom: 8, textTransform: "uppercase" }}>Preview</div>
+                <div style={{ fontSize: 20, fontWeight: 800, letterSpacing: -0.3, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{name.trim() || "Untitled table"}</div>
+                <div style={{ fontSize: 12.5, color: "var(--f-muted)", marginTop: 4 }}>
+                  Blinds <span style={{ fontFamily: "var(--f-num-font)" }}>{blindsStr}</span> · {seats} seats
+                </div>
+                <div style={{ display: "flex", gap: 22, marginTop: 16 }}>
+                  <div>
+                    <div style={{ fontSize: 10, color: "var(--f-faint)", textTransform: "uppercase", letterSpacing: 0.5 }}>Buy-in</div>
+                    <div style={{ fontSize: 15, fontWeight: 700, fontFamily: "var(--f-num-font)", marginTop: 3 }}>{usd(minBuy)} – {usd(maxBuy)}</div>
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 10, color: "var(--f-faint)", textTransform: "uppercase", letterSpacing: 0.5 }}>Depth</div>
+                    <div style={{ fontSize: 15, fontWeight: 700, fontFamily: "var(--f-num-font)", marginTop: 3 }}>{Math.round(minBuy / bb)}–{Math.round(maxBuy / bb)} BB</div>
+                  </div>
+                </div>
+              </div>
+              <div>
+                <FieldLabel right={botCount}>{botsLabel}</FieldLabel>
+                {botAdders}
+                {seatedBots}
+              </div>
+            </div>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 14, justifyContent: "flex-end", marginTop: 26 }}>
+            {err && <span style={{ fontSize: 12.5, color: "var(--f-danger)", fontWeight: 600, marginRight: "auto" }}>{err}</span>}
+            <motion.button whileTap={tap} onClick={onDone} style={{ padding: "13px 22px", borderRadius: 13, background: "transparent", border: "1px solid var(--f-surface-border)", color: "var(--f-muted)", fontSize: 14, fontWeight: 600, cursor: "pointer", fontFamily: "inherit" }}>Cancel</motion.button>
+            <motion.button whileTap={err ? undefined : tap} disabled={!!err} onClick={submit} style={{ padding: "13px 30px", borderRadius: 13, background: "var(--f-primary)", border: "none", color: "var(--f-primary-ink)", fontSize: 15, fontWeight: 800, cursor: err ? "default" : "pointer", fontFamily: "inherit", boxShadow: "var(--f-primary-shadow)", opacity: err ? 0.5 : 1 }}>Create table</motion.button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Mobile: a single scrolling column; the top-bar back arrow cancels.
+  return (
+    <div style={{ flex: 1, position: "relative", zIndex: 2, overflowY: "auto", padding: "8px 18px 24px", display: "flex", flexDirection: "column", gap: 20 }}>
+      <div>
+        <div style={{ fontSize: 23, fontWeight: 800, letterSpacing: -0.5, fontFamily: "var(--f-brand-font)", fontStyle: "var(--f-brand-style)", color: "var(--f-brand-color)" }}>New table</div>
+        <div style={{ fontSize: 12.5, color: "var(--f-muted)", marginTop: 3 }}>Set the stakes for your home game.</div>
+      </div>
+      <div>
+        <FieldLabel>Table name</FieldLabel>
+        {nameInput}
+      </div>
+      <div>
+        <FieldLabel right={<span style={{ fontSize: 13, fontWeight: 700, fontFamily: "var(--f-num-font)", color: "var(--f-accent)" }}>{blindsStr}</span>}>Blinds</FieldLabel>
+        {stakeChips}
+      </div>
+      <div>
+        <FieldLabel>Max seats</FieldLabel>
+        {seatChips}
+      </div>
+      <div>
+        <FieldLabel right={<span style={{ fontSize: 12, color: "var(--f-muted)", fontFamily: "var(--f-num-font)" }}>{buyDepthStr}</span>}>Buy-in range</FieldLabel>
+        <div style={{ display: "flex", gap: 10 }}>{buyFields}</div>
+      </div>
+      <div>
+        <FieldLabel right={botCount}>{botsLabel}</FieldLabel>
+        {botAdders}
+        {seatedBots}
+      </div>
+      {err && <div style={{ fontSize: 12.5, color: "var(--f-danger)", fontWeight: 600 }}>{err}</div>}
+      <motion.button whileTap={err ? undefined : tap} disabled={!!err} onClick={submit} style={{ marginTop: 4, width: "100%", padding: "16px 0", borderRadius: 14, background: "var(--f-primary)", border: "none", color: "var(--f-primary-ink)", fontSize: 15, fontWeight: 800, cursor: err ? "default" : "pointer", fontFamily: "inherit", boxShadow: "var(--f-primary-shadow)", opacity: err ? 0.5 : 1 }}>Create table</motion.button>
+    </div>
   );
 }
 
 // ---------------- settings / theme picker ----------------
 
-/** Your profile: avatar (tap to replace), unique username, and sign-out. */
+/** Your profile: avatar (tap to replace) + email card, and the unique-username
+ *  editor. Shared verbatim by the desktop Profile tab and the mobile section;
+ *  sign-out lives in `SignOutButton` so each layout can place it differently. */
 function ProfileSection() {
   const me = useStore((s) => s.me);
   const [username, setUsername] = useState(me?.username ?? "");
@@ -1820,111 +1931,204 @@ function ProfileSection() {
     } else setMsg({ ok: false, text: r.error });
   };
 
-  const doLogout = async () => {
-    await logout();
-    location.href = "/";
-  };
-
-  const input: React.CSSProperties = { flex: 1, minWidth: 0, background: "var(--f-bg)", border: "1px solid var(--f-surface-border)", borderRadius: 10, color: "var(--f-ink)", padding: "10px 12px", fontSize: 14, outline: "none" };
+  const input: React.CSSProperties = { flex: 1, minWidth: 0, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 11, color: "var(--f-ink)", padding: "12px 13px", fontSize: 14, outline: "none" };
 
   return (
-    <>
-      <div style={{ fontSize: 12, color: "var(--f-muted)", margin: "16px 0 12px" }}>Profile</div>
-      <div style={{ display: "flex", alignItems: "center", gap: 14, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 16, padding: 14 }}>
-        <button onClick={() => fileRef.current?.click()} title="Change photo" style={{ padding: 0, border: "none", background: "none", cursor: "pointer", position: "relative", lineHeight: 0 }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 15, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 16, padding: 15 }}>
+        <button onClick={() => fileRef.current?.click()} title="Change photo" style={{ padding: 0, border: "none", background: "none", cursor: "pointer", position: "relative", lineHeight: 0, flex: "none" }}>
           <Avatar name={me.username ?? me.email} url={me.avatarUrl} size={56} ring />
           <span style={{ position: "absolute", right: -2, bottom: -2, width: 20, height: 20, borderRadius: 99, background: "var(--f-accent)", color: "var(--f-accent-ink)", fontSize: 11, display: "flex", alignItems: "center", justifyContent: "center", border: "2px solid var(--f-elevated)" }}>✎</span>
         </button>
         <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp" onChange={onPickFile} style={{ display: "none" }} />
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontSize: 13, fontWeight: 600, color: "var(--f-ink)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{me.email}</div>
+          <div style={{ fontSize: 14, fontWeight: 600, color: "var(--f-ink)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{me.email}</div>
           <div style={{ fontSize: 11, color: "var(--f-faint)", marginTop: 2 }}>Tap your photo to change it</div>
         </div>
       </div>
-      <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
-        <input value={username} maxLength={20} placeholder="username" onChange={(e) => setUsername(e.target.value)} style={input} />
-        <motion.button whileTap={dirty ? tap : undefined} disabled={!dirty || busy} onClick={saveUsername} style={{ padding: "0 16px", borderRadius: 10, border: "none", background: dirty ? "var(--f-primary)" : "var(--f-surface)", color: dirty ? "var(--f-primary-ink)" : "var(--f-faint)", fontSize: 13, fontWeight: 700, cursor: dirty ? "pointer" : "default" }}>
-          Save
-        </motion.button>
+      <div>
+        <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: 0.5, color: "var(--f-faint)", marginBottom: 8, textTransform: "uppercase" }}>Username</div>
+        <div style={{ display: "flex", gap: 9 }}>
+          <input value={username} maxLength={20} placeholder="username" onChange={(e) => setUsername(e.target.value)} style={input} />
+          <motion.button whileTap={dirty ? tap : undefined} disabled={!dirty || busy} onClick={saveUsername} style={{ padding: "0 20px", borderRadius: 11, border: "none", background: dirty ? "var(--f-primary)" : "var(--f-surface)", color: dirty ? "var(--f-primary-ink)" : "var(--f-faint)", fontSize: 14, fontWeight: 700, cursor: dirty ? "pointer" : "default" }}>
+            Save
+          </motion.button>
+        </div>
+        {msg && <div style={{ fontSize: 12, marginTop: 8, color: msg.ok ? "var(--f-status)" : "#e2726b" }}>{msg.text}</div>}
       </div>
-      {msg && <div style={{ fontSize: 12, marginTop: 8, color: msg.ok ? "var(--f-status)" : "#e2726b" }}>{msg.text}</div>}
-      <button onClick={doLogout} style={{ marginTop: 12, width: "100%", padding: 12, borderRadius: 12, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", color: "var(--f-muted)", fontSize: 13, fontWeight: 600, cursor: "pointer" }}>
-        Sign out
-      </button>
-    </>
+    </div>
   );
 }
 
-export function Settings({ current, onPick, onClose, view }: { current: ThemeId; onPick: (id: ThemeId) => void; onClose: () => void; view?: TableView | null }) {
-  const swatch = (id: ThemeId): React.CSSProperties => {
-    if (id === "neon") return { background: "radial-gradient(120% 90% at 50% 0%,#0d1a22,#05060a)", border: "1px solid rgba(34,211,238,.3)" };
-    if (id === "luxe") return { background: "radial-gradient(120% 90% at 50% 20%,#15543f,#061a12)", border: "1px solid rgba(212,175,55,.35)" };
-    return { background: "#f3f3f0", border: "1px solid #e3e3de" };
+function SignOutButton() {
+  const doLogout = async () => {
+    await logout();
+    location.href = "/";
   };
-  const isHost = !!view?.isHost;
   return (
-    <div style={{ flex: 1, position: "relative", zIndex: 2, padding: "8px 20px 24px", overflowY: "auto" }}>
-      <div style={{ fontSize: 26, fontWeight: 700, letterSpacing: -0.5, margin: "6px 0 4px", fontFamily: "var(--f-brand-font)", fontStyle: "var(--f-brand-style)", color: "var(--f-brand-color)" }}>
-        Settings
+    <button onClick={doLogout} style={{ width: "100%", padding: 13, borderRadius: 12, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", color: "var(--f-muted)", fontSize: 13.5, fontWeight: 600, cursor: "pointer", fontFamily: "inherit" }}>
+      Sign out
+    </button>
+  );
+}
+
+/** A small uppercase section label — the mobile Settings section headers. */
+function SectionLabel({ children }: { children: React.ReactNode }) {
+  return <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: 0.5, color: "var(--f-faint)", marginTop: 4, textTransform: "uppercase" }}>{children}</div>;
+}
+
+/** A left-nav item for the desktop Settings tabs (Profile / Table / Appearance). */
+function NavBtn({ label, active, onClick }: { label: string; active: boolean; onClick: () => void }) {
+  return (
+    <motion.button whileTap={tap} onClick={onClick} style={{ display: "flex", alignItems: "center", width: "100%", padding: "11px 14px", borderRadius: 12, cursor: "pointer", fontFamily: "inherit", fontSize: 14, fontWeight: 600, textAlign: "left", border: `1px solid ${active ? "var(--f-surface-border)" : "transparent"}`, background: active ? "var(--f-surface)" : "transparent", color: active ? "var(--f-ink)" : "var(--f-muted)" }}>
+      {label}
+    </motion.button>
+  );
+}
+
+/** The pill switch as a plain div (no handler) — safe to nest inside a `ToggleRow`
+ *  button, where the whole row is the hit target. */
+function SwitchVisual({ on }: { on: boolean }) {
+  return (
+    <div style={{ width: 44, height: 26, borderRadius: 999, background: on ? "var(--f-accent)" : "var(--f-surface-border)", position: "relative", flex: "none", transition: "background .18s ease" }}>
+      <motion.div animate={{ x: on ? 18 : 0 }} transition={snappy} style={{ position: "absolute", top: 3, left: 3, width: 20, height: 20, borderRadius: 999, background: "#fff", boxShadow: "0 1px 3px rgba(0,0,0,.35)" }} />
+    </div>
+  );
+}
+
+/** A full-width labeled switch row: title + sub on the left, the pill on the
+ *  right; the entire row is one tap target (host session toggles). */
+function ToggleRow({ title, sub, on, onToggle }: { title: string; sub: string; on: boolean; onToggle: () => void }) {
+  return (
+    <motion.button whileTap={tap} onClick={onToggle} style={{ display: "flex", alignItems: "center", gap: 14, width: "100%", padding: 15, borderRadius: 16, textAlign: "left", cursor: "pointer", background: on ? "var(--f-acting-bg)" : "var(--f-surface)", border: on ? "var(--f-acting-border)" : "1px solid var(--f-surface-border)", fontFamily: "inherit" }}>
+      <div style={{ flex: 1 }}>
+        <div style={{ fontSize: 14, fontWeight: 700, color: on ? "var(--f-accent)" : "var(--f-ink)" }}>{title}</div>
+        <div style={{ fontSize: 11.5, color: "var(--f-muted)", marginTop: 2, lineHeight: 1.35 }}>{sub}</div>
       </div>
+      <SwitchVisual on={on} />
+    </motion.button>
+  );
+}
 
+/** Per-theme mini preview (background + accent ring) for the Appearance cards. */
+const THEME_PREVIEW: Record<ThemeId, { bg: string; ring: string }> = {
+  neon: { bg: "radial-gradient(120% 90% at 50% 0%,#0d1a22,#05060a)", ring: "#22d3ee" },
+  luxe: { bg: "radial-gradient(120% 90% at 50% 20%,#15543f,#061a12)", ring: "#e6c667" },
+  clean: { bg: "#f3f3f0", ring: "#4f46e5" },
+};
+
+/** One theme as a preview card (swatch + name + check) for the Appearance grid. */
+function ThemeCard({ id, active, onPick }: { id: ThemeId; active: boolean; onPick: () => void }) {
+  const p = THEME_PREVIEW[id];
+  return (
+    <motion.button whileTap={tap} whileHover={{ scale: 1.01 }} onClick={onPick} style={{ flex: "1 1 150px", minWidth: 150, display: "flex", flexDirection: "column", gap: 11, padding: 13, borderRadius: 16, background: "var(--f-surface)", border: active ? "1px solid var(--f-accent)" : "1px solid var(--f-surface-border)", cursor: "pointer", textAlign: "left", fontFamily: "inherit" }}>
+      <div style={{ height: 54, borderRadius: 11, background: p.bg, border: `1px solid ${p.ring}66` }} />
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+        <div style={{ minWidth: 0 }}>
+          <div style={{ fontSize: 13.5, fontWeight: 700, color: "var(--f-ink)" }}>{THEMES[id].label}</div>
+          <div style={{ fontSize: 11, color: "var(--f-muted)", marginTop: 2 }}>{THEMES[id].sub}</div>
+        </div>
+        <AnimatePresence>
+          {active && (
+            <motion.div key="check" initial={{ scale: 0, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0, opacity: 0 }} transition={snappy} style={{ width: 19, height: 19, flex: "none", borderRadius: 99, background: "var(--f-accent)", color: "var(--f-accent-ink)", fontSize: 11, fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "center" }}>✓</motion.div>
+          )}
+        </AnimatePresence>
+      </div>
+    </motion.button>
+  );
+}
+
+export function Settings({ current, onPick, view, desktop = false }: { current: ThemeId; onPick: (id: ThemeId) => void; view?: TableView | null; desktop?: boolean }) {
+  // "Table" tab only exists while seated at a table you host; if it's hidden the
+  // tab state can still read "table" (host left / table closed), so fall back.
+  const isHost = !!view?.isHost && !!view;
+  const [tab, setTab] = useState<"profile" | "table" | "appearance">("profile");
+  const effTab = tab === "table" && !isHost ? "profile" : tab;
+
+  const themeGrid = (
+    <div style={{ display: "flex", flexWrap: "wrap", gap: 12 }}>
+      {(Object.keys(THEMES) as ThemeId[]).map((id) => (
+        <ThemeCard key={id} id={id} active={current === id} onPick={() => onPick(id)} />
+      ))}
+    </div>
+  );
+
+  // Session-level host toggles. "Ending" covers both the announced-last-hand and
+  // already-ended states; tapping in either resumes play, so ending is never a
+  // dead-end. Auto-deal reuses the host wiring the drawer already exposes.
+  const tableToggles =
+    isHost && view ? (
+      <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        <ToggleRow
+          title={view.sessionEnded ? "Session ended" : view.lastCall ? "Last hand called" : "Call last hand"}
+          sub={
+            view.sessionEnded
+              ? "That was the final hand. Tap to resume playing."
+              : view.lastCall
+                ? "The final hand is set. Tap to cancel and keep playing."
+                : "End the session after the current (or next) hand."
+          }
+          on={view.lastCall || view.sessionEnded}
+          onToggle={() => lastHand(!(view.lastCall || view.sessionEnded))}
+        />
+        <ToggleRow title="Auto-deal next hand" sub="Deal the next hand automatically once everyone is ready." on={view.autoDeal} onToggle={() => setAutoDeal(!view.autoDeal)} />
+      </div>
+    ) : null;
+
+  // Desktop: a left rail of tabs beside a single content panel.
+  if (desktop) {
+    return (
+      <div style={{ flex: 1, position: "relative", zIndex: 2, overflowY: "auto", padding: "16px 32px 26px" }}>
+        <div style={{ maxWidth: 880, margin: "0 auto" }}>
+          <div style={{ fontSize: 27, fontWeight: 800, letterSpacing: -0.6, fontFamily: "var(--f-brand-font)", fontStyle: "var(--f-brand-style)", color: "var(--f-brand-color)" }}>Settings</div>
+          <div style={{ display: "flex", gap: 30, marginTop: 22, alignItems: "flex-start" }}>
+            <div style={{ width: 200, flex: "none", display: "flex", flexDirection: "column", gap: 6 }}>
+              <NavBtn label="Profile" active={effTab === "profile"} onClick={() => setTab("profile")} />
+              {isHost && <NavBtn label="Table" active={effTab === "table"} onClick={() => setTab("table")} />}
+              <NavBtn label="Appearance" active={effTab === "appearance"} onClick={() => setTab("appearance")} />
+            </div>
+            <div style={{ flex: 1, maxWidth: 560, minWidth: 0 }}>
+              {effTab === "profile" && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+                  <ProfileSection />
+                  <SignOutButton />
+                </div>
+              )}
+              {effTab === "table" && tableToggles && (
+                <div>
+                  <div style={{ fontSize: 12.5, color: "var(--f-muted)", marginBottom: 12 }}>Host-only controls for the table you own.</div>
+                  {tableToggles}
+                </div>
+              )}
+              {effTab === "appearance" && (
+                <div>
+                  <div style={{ fontSize: 12.5, color: "var(--f-muted)", marginBottom: 14 }}>Pick the look of your table. Applies instantly.</div>
+                  {themeGrid}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Mobile: every section stacked, closed by the top-bar back arrow.
+  return (
+    <div style={{ flex: 1, position: "relative", zIndex: 2, overflowY: "auto", padding: "8px 20px 24px", display: "flex", flexDirection: "column", gap: 14 }}>
+      <div style={{ fontSize: 23, fontWeight: 800, letterSpacing: -0.5, fontFamily: "var(--f-brand-font)", fontStyle: "var(--f-brand-style)", color: "var(--f-brand-color)" }}>Settings</div>
+      <SectionLabel>Profile</SectionLabel>
       <ProfileSection />
-
-      {/* Host-only table controls (only shown while seated at a table you own). */}
-      {isHost && view && (
+      {tableToggles && (
         <>
-          <div style={{ fontSize: 12, color: "var(--f-muted)", margin: "16px 0 12px" }}>Table</div>
-          {/* "Ending" covers both the announced-last-hand and already-ended states;
-              tapping in either clears it (resumes play), so the session end is never
-              a dead-end — the host can always change their mind. */}
-          {(() => {
-            const ending = view.lastCall || view.sessionEnded;
-            return (
-              <motion.button
-                whileTap={tap}
-                onClick={() => lastHand(!ending)}
-                style={{ display: "flex", alignItems: "center", gap: 14, width: "100%", padding: 14, borderRadius: 16, textAlign: "left", cursor: "pointer", background: ending ? "var(--f-acting-bg)" : "var(--f-surface)", border: ending ? "var(--f-acting-border)" : "1px solid var(--f-surface-border)" }}
-              >
-                <div style={{ flex: 1 }}>
-                  <div style={{ fontSize: 14, fontWeight: 700, color: ending ? "var(--f-accent)" : "var(--f-ink)" }}>
-                    {view.sessionEnded ? "Session ended" : view.lastCall ? "Last hand called" : "Call last hand"}
-                  </div>
-                  <div style={{ fontSize: 11, color: "var(--f-muted)", marginTop: 2 }}>
-                    {view.sessionEnded
-                      ? "That was the final hand. Tap to resume playing."
-                      : view.lastCall
-                        ? "The final hand is set. Tap to cancel and keep playing."
-                        : "End the session after the current (or next) hand."}
-                  </div>
-                </div>
-                <div style={{ width: 22, height: 22, borderRadius: 99, flex: "none", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 13, fontWeight: 800, background: ending ? "var(--f-accent)" : "transparent", color: "var(--f-accent-ink)", border: ending ? "none" : "1px solid var(--f-surface-border)" }}>
-                  {ending ? "✓" : ""}
-                </div>
-              </motion.button>
-            );
-          })()}
+          <SectionLabel>Table</SectionLabel>
+          {tableToggles}
         </>
       )}
-
-      <div style={{ fontSize: 12, color: "var(--f-muted)", margin: "20px 0 20px" }}>Table theme</div>
-      <motion.div variants={staggerV} initial="initial" animate="animate" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-        {(Object.keys(THEMES) as ThemeId[]).map((id) => (
-          <motion.button key={id} variants={itemV} whileTap={tap} whileHover={{ scale: 1.01 }} onClick={() => onPick(id)} style={{ display: "flex", alignItems: "center", gap: 14, padding: 12, borderRadius: 16, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", cursor: "pointer", textAlign: "left" }}>
-            <div style={{ width: 64, height: 48, borderRadius: 10, flex: "none", ...swatch(id) }} />
-            <div style={{ flex: 1 }}>
-              <div style={{ fontSize: 14, fontWeight: 700, color: "var(--f-ink)" }}>{THEMES[id].label}</div>
-              <div style={{ fontSize: 11, color: "var(--f-muted)" }}>{THEMES[id].sub}</div>
-            </div>
-            <AnimatePresence>
-              {current === id && (
-                <motion.div key="check" initial={{ scale: 0, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0, opacity: 0 }} transition={snappy} style={{ width: 22, height: 22, borderRadius: 99, background: "var(--f-accent)", color: "var(--f-accent-ink)", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 13, fontWeight: 800 }}>✓</motion.div>
-              )}
-            </AnimatePresence>
-          </motion.button>
-        ))}
-      </motion.div>
-      <div style={{ marginTop: 26 }}>
-        <PrimaryBtn label="Back to table" onClick={onClose} />
+      <SectionLabel>Appearance</SectionLabel>
+      {themeGrid}
+      <div style={{ marginTop: 6 }}>
+        <SignOutButton />
       </div>
     </div>
   );
@@ -2474,14 +2678,6 @@ export function PrimaryBtn({ label, onClick, grow, disabled, pill }: { label: st
 function SecondaryBtn({ label, onClick }: { label: string; onClick: () => void }) {
   return (
     <motion.button whileTap={tap} onClick={onClick} style={{ flex: 1, padding: "14px 0", borderRadius: 13, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", color: "var(--f-ink)", fontSize: 14, fontWeight: 600, cursor: "pointer" }}>
-      {label}
-    </motion.button>
-  );
-}
-
-function Chip({ label, onClick }: { label: string; onClick: () => void }) {
-  return (
-    <motion.button whileTap={tap} onClick={onClick} style={{ flex: 1, padding: "9px 0", borderRadius: 9, background: "transparent", border: "1px solid var(--f-surface-border)", color: "var(--f-ink)", fontSize: 12, fontWeight: 600, cursor: "pointer" }}>
       {label}
     </motion.button>
   );

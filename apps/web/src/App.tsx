@@ -1,14 +1,14 @@
 import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { claimUsername, fetchMe, GOOGLE_LOGIN_URL } from "./api";
-import { Avatar, Dock, Home, HostControls, OvalTable, PrimaryBtn, SeatPicker, SessionSummary, Settings, Settle, TableChat } from "./components";
+import { Avatar, CreateForm, Dock, Home, HostControls, OvalTable, PrimaryBtn, SeatPicker, SessionSummary, Settings, Settle, TableChat } from "./components";
 import { connect, deleteTable, enterLobby, landing } from "./socket";
 import { useStore } from "./store";
 import { itemV, screenV, staggerV, tap, toastV } from "./motion";
 import { loadThemeId, setTheme, type ThemeId } from "./themes";
 
 /** The overlay screens layered on top of the lobby/table. */
-type Screen = "table" | "settings" | "settle" | "host" | "summary";
+type Screen = "table" | "settings" | "settle" | "host" | "summary" | "config";
 
 export function App() {
   const { view, me, mode, watching } = useStore();
@@ -76,7 +76,7 @@ function AppShell({
 }) {
   const inLobby = mode === "lobby";
   const seated = !!view && view.youSeat !== null;
-  const subScreen = screen === "settings" || screen === "host" || screen === "summary" || screen === "settle";
+  const subScreen = screen === "settings" || screen === "host" || screen === "summary" || screen === "settle" || screen === "config";
 
   // "Done — close session": the host ends the (ended) table for everyone; a guest
   // returns to the lobby. A mid-session peek just drops back to the table.
@@ -91,13 +91,15 @@ function AppShell({
   const screenKey =
     screen === "settings"
       ? "settings"
-      : screen === "summary"
-        ? "summary"
-        : screen === "settle"
-          ? "settle"
-          : screen === "host"
-            ? "host"
-            : inLobby
+      : screen === "config"
+        ? "config"
+        : screen === "summary"
+          ? "summary"
+          : screen === "settle"
+            ? "settle"
+            : screen === "host"
+              ? "host"
+              : inLobby
               ? "lobby"
               : !view
                 ? "connecting"
@@ -109,7 +111,9 @@ function AppShell({
 
   const content =
     screen === "settings" ? (
-      <Settings current={theme} onPick={pickTheme} onClose={() => setScreen("table")} view={view} />
+      <Settings current={theme} onPick={pickTheme} view={view} desktop={desktop} />
+    ) : screen === "config" ? (
+      <CreateForm desktop={desktop} onDone={() => setScreen("table")} />
     ) : screen === "summary" && view ? (
       <SessionSummary view={view} desktop={desktop} onSettle={() => setScreen("settle")} />
     ) : screen === "settle" && view ? (
@@ -117,7 +121,7 @@ function AppShell({
     ) : screen === "host" && view && view.isHost ? (
       <HostControls view={view} desktop={desktop} onSettle={() => setScreen("summary")} />
     ) : inLobby ? (
-      <Home desktop={desktop} />
+      <Home desktop={desktop} onCreate={() => setScreen("config")} />
     ) : !view ? (
       <Center>Connecting to the table…</Center>
     ) : view.youSeat === null && !watching ? (
