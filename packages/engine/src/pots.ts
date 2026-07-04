@@ -61,6 +61,16 @@ export function buildPots(contribs: Contribution[]): Pot[] {
     else layers.push({ amount, eligible, key });
   }
 
+  // Folders can out-commit every live player (a deep open-fold over shorter
+  // all-ins), leaving top layer(s) with an empty eligible set. Those chips are
+  // dead money and belong to the highest pot that HAS an eligible winner —
+  // dropping them would destroy chips and desync the settle-up ledger.
+  // (Eligibility only shrinks as levels rise, so empty layers are a suffix.)
+  while (layers.length > 1 && layers[layers.length - 1]!.eligible.length === 0) {
+    const orphan = layers.pop()!;
+    layers[layers.length - 1]!.amount += orphan.amount;
+  }
+
   return layers.map((l) => ({ amount: asChips(l.amount), eligible: l.eligible }));
 }
 
@@ -110,7 +120,11 @@ export function clockwiseFrom(
   seatOrder: number[],
 ): (seats: number[]) => number[] {
   const ring = [...seatOrder].sort((a, b) => a - b);
-  const startIdx = (ring.findIndex((s) => s > buttonSeat) + ring.length) % ring.length;
+  // First seat strictly left of the button; when the button holds the highest
+  // seat number, "left of the button" wraps to the lowest seat — index 0, NOT
+  // `(-1 + length) % length`, which would start the ring at the button itself.
+  const found = ring.findIndex((s) => s > buttonSeat);
+  const startIdx = found === -1 ? 0 : found;
   const priority = new Map<number, number>();
   for (let k = 0; k < ring.length; k++) {
     priority.set(ring[(startIdx + k) % ring.length]!, k);

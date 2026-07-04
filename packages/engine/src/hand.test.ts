@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { FULL_DECK, type Card } from "./card";
+import { mulberry32, shuffle } from "./shuffle";
 import {
   createHand,
   applyAction,
@@ -202,4 +203,73 @@ describe("short all-in does NOT reopen betting (audit C1/C2/C3)", () => {
     expect(la1.canCall).toBe(true);
     expect(la1.callAmount).toBe(8n); // 28 - 20 already in
   });
+});
+
+describe("chip conservation at showdown (audit E1 regression)", () => {
+  it("deep open-folds over two shorter all-ins destroy no chips", () => {
+    // seats 0(btn,500), 1(SB,500), 2(BB,100), 3(UTG,80). blinds 1/2.
+    // Preflop: UTG shoves 80, seat0 re-raises 200, SB calls, BB calls all-in 100.
+    // Flop: SB and seat0 open-fold — the 100→200 layer now belongs only to
+    // folders. Those 200 chips must flow to the top live pot, never vanish.
+    let s: HandState = createHand({ smallBlind: 1, bigBlind: 2 }, [
+      { seat: 0, stack: 500 },
+      { seat: 1, stack: 500 },
+      { seat: 2, stack: 100 },
+      { seat: 3, stack: 80 },
+    ], 0, deckWith([]));
+    s = applyAction(s, { kind: "raise", to: 80 }); // UTG all-in (full raise)
+    s = applyAction(s, { kind: "raise", to: 200 }); // seat0 re-raises
+    s = applyAction(s, { kind: "call" }); // SB calls 200
+    s = applyAction(s, { kind: "call" }); // BB all-in for 100
+    expect(s.street).toBe("flop");
+    s = applyAction(s, { kind: "fold" }); // SB open-folds
+    s = applyAction(s, { kind: "fold" }); // seat0 open-folds → run-out + showdown
+
+    expect(s.street).toBe("complete");
+    const endTotal = s.players.reduce((a, p) => a + p.stack, 0n);
+    expect(endTotal).toBe(1180n); // exactly the chips that sat down
+    const paid = Object.values(s.payouts).reduce((a, v) => a + v, 0n);
+    expect(paid).toBe(580n); // the whole pot, folded overage included
+  });
+});
+
+describe("fuzz: random legal hands conserve chips and terminate", () => {
+  it("1000 seeded hands: terminates, no negative stacks, pot fully paid", () => {
+    for (let seed = 1; seed <= 1000; seed++) {
+      const rand = mulberry32(seed);
+      const nPlayers = 2 + rand(5); // 2..6
+      const seats = Array.from({ length: nPlayers }, (_, i) => ({
+        seat: i * 2, // gappy seat numbers
+        stack: 20 + rand(400),
+      }));
+      const total = seats.reduce((a, x) => a + BigInt(x.stack), 0n);
+      const button = seats[rand(nPlayers)]!.seat;
+      let s: HandState = createHand(
+        { smallBlind: 1, bigBlind: 2 },
+        seats,
+        button,
+        shuffle(FULL_DECK, rand),
+      );
+
+      let guard = 0;
+      while (s.toAct !== null) {
+        if (++guard > 500) throw new Error(`seed ${seed}: hand did not terminate`);
+        const laf = legalActions(s)!;
+        const choices: Parameters<typeof applyAction>[1][] = [{ kind: "fold" }];
+        if (laf.canCheck) choices.push({ kind: "check" });
+        if (laf.canCall) choices.push({ kind: "call" });
+        if (laf.canRaise) {
+          const span = Number(laf.maxRaiseTo - laf.minRaiseTo);
+          choices.push({ kind: "raise", to: laf.minRaiseTo + BigInt(span > 0 ? rand(span + 1) : 0) });
+        }
+        s = applyAction(s, choices[rand(choices.length)]!);
+      }
+
+      expect(s.street).toBe("complete");
+      expect(s.players.reduce((a, p) => a + p.stack, 0n)).toBe(total);
+      for (const p of s.players) expect(p.stack >= 0n).toBe(true);
+      const paid = Object.values(s.payouts).reduce((a, v) => a + v, 0n);
+      expect(paid).toBe(s.players.reduce((a, p) => a + p.committedTotal, 0n));
+    }
+  }, 60_000);
 });

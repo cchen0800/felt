@@ -53,6 +53,27 @@ describe("buildPots — golden cases", () => {
     expect(potsTotal(pots)).toBe(230n);
     for (const p of pots) expect(p.eligible).not.toContain(1);
   });
+
+  it("folders out-committing every live player: dead overage joins the highest live pot", () => {
+    // Two deep folders (207 each) over a single live all-in (136). The 142 of
+    // folded chips above 136 must NOT form an eligible-less pot that awarding
+    // would drop — they belong to the top pot with an eligible winner.
+    const pots = buildPots([c(0, 207, true), c(2, 136), c(6, 207, true)]);
+    expect(pots).toEqual([{ amount: 550n, eligible: [2] }]);
+    const awarded = awardPots(pots, (elig) => [elig[0]!], (s) => s);
+    expect(awarded.get(2)).toBe(550n); // every chip paid out
+  });
+
+  it("dead overage with two live all-ins keeps main/side pot split intact", () => {
+    // s0/s1 fold after committing 200 each; s2 all-in 100, s3 all-in 80.
+    // Main pot (to 80): 4 × 80. Side pot: s2's 20 above s3 + folders' 240 above 80.
+    const pots = buildPots([c(0, 200, true), c(1, 200, true), c(2, 100), c(3, 80)]);
+    expect(pots).toEqual([
+      { amount: 320n, eligible: [2, 3] },
+      { amount: 260n, eligible: [2] },
+    ]);
+    expect(potsTotal(pots)).toBe(580n);
+  });
 });
 
 describe("awardPots — odd chip goes clockwise from the button", () => {
@@ -63,6 +84,16 @@ describe("awardPots — odd chip goes clockwise from the button", () => {
     expect(awarded.get(4)).toBe(3n); // odd chip to seat 4 (left of button)
     expect(awarded.get(2)).toBe(2n);
     expect((awarded.get(2)! as bigint) + (awarded.get(4)! as bigint)).toBe(5n);
+  });
+
+  it("wraps to the lowest seat when the button holds the highest seat", () => {
+    // Button on seat 2 of {0,1,2}: first left of the button is seat 0, so among
+    // winners {1,2} the odd chip belongs to seat 1 — never back to the button.
+    const pot = [{ amount: chips(5), eligible: [1, 2] }];
+    const order = clockwiseFrom(2, [0, 1, 2]);
+    const awarded = awardPots(pot, () => [1, 2], order);
+    expect(awarded.get(1)).toBe(3n);
+    expect(awarded.get(2)).toBe(2n);
   });
 });
 
@@ -91,17 +122,18 @@ describe("buildPots / awardPots — property tests (chips conserved exactly)", (
     );
   });
 
-  it("awarding conserves every chip when a max contributor can win", () => {
+  it("awarding conserves every chip for ANY fold pattern with a live contributor", () => {
     fc.assert(
       fc.property(contribArb, (contribs) => {
-        // Guarantee each pot has an eligible winner: make a max contributor live.
-        const maxCommitted = contribs.reduce((m, x) => (x.committed > m ? x.committed : m), 0n);
-        const fixed = contribs.map((x) =>
-          x.committed === maxCommitted ? { ...x, folded: false } : x,
+        // Only guarantee the minimum a real showdown guarantees: at least one
+        // live player with chips in. Folders may out-commit everyone.
+        const fixed = contribs.map((x, i) =>
+          i === 0 ? { ...x, committed: x.committed > 0n ? x.committed : chips(1), folded: false } : x,
         );
         const pots = buildPots(fixed);
         const awarded = awardPots(pots, (elig) => [elig[0]!], (s) => s);
         expect(sum(awarded)).toBe(potsTotal(pots) as bigint);
+        for (const p of pots) expect(p.eligible.length).toBeGreaterThan(0);
       }),
     );
   });
