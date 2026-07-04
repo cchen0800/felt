@@ -456,9 +456,15 @@ export class Table {
     return higher.length ? higher[0]! : seatNos[0]!;
   }
 
-  /** Host starts the next hand. `deckOverride` is for tests only. */
+  /**
+   * Start the next hand. Any *seated* player can deal — not just the host — so a
+   * friendly game never stalls waiting on one person to click (the host being AFK,
+   * on another screen, or a guest with no way to start was the #1 "we can't play"
+   * trap). Host still gatekeeps the destructive/config actions (bots, clock, end).
+   * `deckOverride` is for tests only.
+   */
   startHand(byUserId: string, deckOverride?: Card[]): void {
-    if (!this.isHost(byUserId)) throw new Error("only the host can start the hand");
+    if (this.byUser.get(byUserId) === undefined) throw new Error("only a seated player can start the hand");
     this.dealNextHand(deckOverride);
   }
 
@@ -1038,6 +1044,10 @@ export class TableRegistry {
     // The creator owns the table from the start — so they can manage or delete it
     // (from the lobby) even before sitting. `sit` only claims host if none is set.
     if (hostUserId) t.hostUserId = hostUserId;
+    // New tables auto-deal by default so hands flow on their own once someone deals
+    // the first one — the game shouldn't stall between hands waiting on a click.
+    // (Restored tables keep their stored preference; this only sets fresh ones.)
+    t.autoDeal = true;
     this.wire(t);
     // Pre-seat any requested bots, leaving at least one seat for the creator.
     if (opts.bots?.length) t.preseatBots(opts.bots.slice(0, opts.maxSeats - 1));

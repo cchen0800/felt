@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { claimUsername, fetchMe, GOOGLE_LOGIN_URL } from "./api";
-import { Avatar, CreateForm, Dock, Home, HostControls, OvalTable, PrimaryBtn, SeatPicker, SessionSummary, Settings, Settle, TableChat } from "./components";
+import { claimUsername, fetchMe, GOOGLE_LOGIN_URL, uploadAvatar } from "./api";
+import { CreateForm, Dock, Home, HostControls, OvalTable, PrimaryBtn, SeatPicker, SessionSummary, Settings, Settle, TableChat } from "./components";
+import { AVATAR_PAINTS, paintIdxForSeed, PlaceholderAvatar, renderAvatarPng } from "./avatars";
 import { connect, deleteTable, enterLobby, landing } from "./socket";
 import { useStore } from "./store";
 import { itemV, screenV, staggerV, tap, toastV } from "./motion";
@@ -51,7 +52,7 @@ export function App() {
   // StrictMode — see HANDOFF.md. The transitions that matter live in AppShell.)
   if (!booted) return <Splash>Loading…</Splash>;
   if (!me) return <LoginScreen />;
-  if (me.needsUsername) return <UsernameClaim />;
+  if (me.needsUsername) return <ProfileSetup />;
   return <AppShell desktop={desktop} screen={screen} setScreen={setScreen} theme={theme} pickTheme={pickTheme} view={view} mode={mode} watching={watching} />;
 }
 
@@ -292,18 +293,62 @@ function LoginScreen() {
   );
 }
 
-/** First-run (or forced) handle claim: pick a unique username before entering. */
-function UsernameClaim() {
+/** The avatar the player will enter with: their own photo (Google import or an
+ *  upload), or one of the placeholder icon paints. Never a letter. */
+type PickedAvatar = { kind: "photo"; url: string } | { kind: "icon"; idx: number };
+
+/**
+ * First-run splash: claim a username AND set a profile picture before entering.
+ * The avatar is always a real image or a placeholder icon — so a new player never
+ * lands at the table showing a bare letter. Keeping an icon rasterizes it and
+ * uploads through the normal avatar pipeline, so it persists for everyone.
+ */
+function ProfileSetup() {
   const me = useStore((s) => s.me);
   const [value, setValue] = useState("");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  // Default: keep the Google photo if one was imported, else a name-seeded icon.
+  const [pick, setPick] = useState<PickedAvatar>(() =>
+    me?.avatarUrl ? { kind: "photo", url: me.avatarUrl } : { kind: "icon", idx: paintIdxForSeed(me?.email ?? "") },
+  );
+
+  const onPickFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = ""; // allow re-picking the same file
+    if (!file) return;
+    setBusy(true);
+    setErr("");
+    const r = await uploadAvatar(file);
+    setBusy(false);
+    if (r.ok && r.avatarUrl) {
+      setPick({ kind: "photo", url: r.avatarUrl });
+      useStore.setState({ me: me ? { ...me, avatarUrl: r.avatarUrl } : me });
+    } else if (!r.ok) setErr(r.error);
+  };
 
   const go = async () => {
     const u = value.trim();
-    if (!u || busy) return;
+    if (!ready) return;
     setBusy(true);
     setErr("");
+    // Persist a chosen icon as a real avatar image (photos are already stored).
+    if (pick.kind === "icon") {
+      try {
+        const r = await uploadAvatar(await renderAvatarPng(AVATAR_PAINTS[pick.idx]));
+        if (!r.ok) {
+          setErr(r.error);
+          setBusy(false);
+          return;
+        }
+      } catch {
+        setErr("could not set your avatar");
+        setBusy(false);
+        return;
+      }
+    }
     const r = await claimUsername(u);
     setBusy(false);
     if (r.ok) useStore.setState({ me: r.me }); // needsUsername now false → App advances
@@ -315,13 +360,48 @@ function UsernameClaim() {
 
   return (
     <Gate>
-      <motion.div variants={itemV}>{me?.avatarUrl ? <Avatar name={value || "?"} url={me.avatarUrl} size={64} ring /> : null}</motion.div>
-      <motion.div variants={itemV} style={{ fontSize: 26, fontWeight: 700, letterSpacing: -0.6, fontFamily: "var(--f-brand-font)", fontStyle: "var(--f-brand-style)", color: "var(--f-brand-color)" }}>Pick a username</motion.div>
-      <motion.div variants={itemV} style={{ fontSize: 13, color: "var(--f-muted)", textAlign: "center", maxWidth: 260, lineHeight: 1.5 }}>This is how you'll show up at the table. 3–20 letters, numbers or underscores.</motion.div>
+      {/* Big preview of exactly what they'll enter with */}
+      <motion.button
+        variants={itemV}
+        whileTap={tap}
+        onClick={() => fileRef.current?.click()}
+        title="Upload a photo"
+        style={{ padding: 0, border: "none", background: "none", cursor: "pointer", position: "relative", lineHeight: 0, borderRadius: 99 }}
+      >
+        {pick.kind === "photo" ? (
+          <img src={pick.url} alt="" style={{ width: 104, height: 104, borderRadius: 99, objectFit: "cover", border: "2px solid var(--f-elevated)", background: "var(--f-avatar-bg)" }} />
+        ) : (
+          <PlaceholderAvatar size={104} ring paint={AVATAR_PAINTS[pick.idx]} />
+        )}
+        <span style={{ position: "absolute", right: 2, bottom: 2, width: 30, height: 30, borderRadius: 99, background: "var(--f-accent)", color: "var(--f-accent-ink)", fontSize: 14, display: "flex", alignItems: "center", justifyContent: "center", border: "3px solid var(--f-elevated)", boxShadow: "0 2px 8px rgba(0,0,0,.35)" }}>✎</span>
+      </motion.button>
+      <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/webp" onChange={onPickFile} style={{ display: "none" }} />
+
+      <motion.div variants={itemV} style={{ fontSize: 26, fontWeight: 700, letterSpacing: -0.6, fontFamily: "var(--f-brand-font)", fontStyle: "var(--f-brand-style)", color: "var(--f-brand-color)" }}>Create your profile</motion.div>
+
+      {/* Icon palette — tap a color for your placeholder, or upload above */}
+      <motion.div variants={itemV} style={{ display: "flex", gap: 10, flexWrap: "wrap", justifyContent: "center", maxWidth: 300 }}>
+        {AVATAR_PAINTS.map((paint, i) => {
+          const on = pick.kind === "icon" && pick.idx === i;
+          return (
+            <motion.button
+              key={i}
+              whileTap={tap}
+              onClick={() => setPick({ kind: "icon", idx: i })}
+              aria-label={`Icon color ${i + 1}`}
+              style={{ padding: 0, border: "none", background: "none", cursor: "pointer", lineHeight: 0, borderRadius: 99, outline: on ? "2px solid var(--f-accent)" : "2px solid transparent", outlineOffset: 2, opacity: on || pick.kind !== "icon" ? 1 : 0.72, transition: "opacity .15s, outline-color .15s" }}
+            >
+              <PlaceholderAvatar size={40} paint={paint} />
+            </motion.button>
+          );
+        })}
+      </motion.div>
+
       <motion.input variants={itemV} autoFocus value={value} placeholder="username" maxLength={20} onChange={(e) => setValue(e.target.value)} onKeyDown={(e) => e.key === "Enter" && go()} style={input} />
+      <motion.div variants={itemV} style={{ fontSize: 12, color: "var(--f-faint)", textAlign: "center", marginTop: -8 }}>3–20 letters, numbers or underscores</motion.div>
       <AnimatePresence>{err && <motion.div initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }} style={{ color: "#e2726b", fontSize: 13 }}>{err}</motion.div>}</AnimatePresence>
       <motion.button variants={itemV} whileTap={ready ? tap : undefined} disabled={!ready} onClick={go} style={{ width: "100%", maxWidth: 300, padding: 16, borderRadius: 16, background: ready ? "var(--f-primary)" : "var(--f-surface)", color: ready ? "var(--f-primary-ink)" : "var(--f-faint)", border: "none", fontSize: 15, fontWeight: 700, cursor: ready ? "pointer" : "default", boxShadow: ready ? "var(--f-primary-shadow)" : "none" }}>
-        {busy ? "Claiming…" : "Claim & play →"}
+        {busy ? "Setting up…" : "Enter the room →"}
       </motion.button>
     </Gate>
   );
