@@ -85,6 +85,10 @@ export const ClientMsg = z.discriminatedUnion("t", [
   /** Host-only: pause/resume the table — freezes the action clock and suspends
    *  auto-deal until resumed. */
   z.object({ t: z.literal("setPaused"), on: z.boolean() }),
+  /** Host-only: set the base turn clock — how many seconds each player gets to
+   *  act before their time bank kicks in (and then auto-check/fold). Takes effect
+   *  on the next player's turn; never yanks the clock from someone mid-decision. */
+  z.object({ t: z.literal("setActionTime"), seconds: z.number().int().min(10).max(120) }),
 ]);
 export type ClientMsg = z.infer<typeof ClientMsg>;
 
@@ -202,6 +206,9 @@ export const TableView = z.object({
   autoDeal: z.boolean(),
   /** Host has paused the table — the action clock is frozen and auto-deal is suspended. */
   paused: z.boolean(),
+  /** The base turn clock in seconds — how long each player has to act before their
+   *  time bank kicks in. Host-configurable (see the `setActionTime` intent). */
+  actionSeconds: z.number(),
   /** Epoch ms the session (table) started — clients render duration against `serverNow`. */
   startedTs: z.number(),
   /** The largest pot reached in any hand this session (chips = cents). */

@@ -78,13 +78,14 @@ function AppShell({
   const seated = !!view && view.youSeat !== null;
   const subScreen = screen === "settings" || screen === "host" || screen === "summary" || screen === "settle" || screen === "config";
 
-  // "Done — close session": the host ends the (ended) table for everyone; a guest
-  // returns to the lobby. A mid-session peek just drops back to the table.
+  // "Done — close session" ends the table. The host deletes it — the server then
+  // pushes {t:"closed"} to everyone, bouncing all seated players to the lobby — and
+  // a guest just leaves. Reaching this button (via "Close table & settle up") is an
+  // explicit intent to end, so it no longer waits on sessionEnded; the ‹ back arrow
+  // is how you peek the ledger and return to the still-live table without closing.
   const closeSettle = () => {
-    if (view?.sessionEnded) {
-      if (view.isHost) deleteTable();
-      else enterLobby();
-    }
+    if (view?.isHost) deleteTable();
+    else enterLobby();
     setScreen("table");
   };
 
@@ -134,7 +135,7 @@ function AppShell({
     ) : (
       <>
         <OvalTable view={view} desktop={desktop} />
-        <Dock view={view} desktop={desktop} onSettle={() => setScreen("settle")} onSummary={() => setScreen("summary")} onHost={() => setScreen("host")} />
+        <Dock view={view} desktop={desktop} onSettle={() => setScreen("settle")} onSummary={() => setScreen("summary")} />
       </>
     );
 
@@ -202,7 +203,7 @@ function TopBar({
   const status = useStore((s) => s.status);
   const dot = status === "online" ? "var(--f-status)" : status === "connecting" ? "var(--f-accent)" : "#e2726b";
   return (
-    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "20px 22px 8px", position: "relative", zIndex: 6, flex: "none" }}>
+    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "calc(20px + env(safe-area-inset-top)) 22px 8px", position: "relative", zIndex: 6, flex: "none" }}>
       <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
         <AnimatePresence>
           {onBackToLobby && (

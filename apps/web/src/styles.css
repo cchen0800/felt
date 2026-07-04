@@ -96,6 +96,18 @@ button {
     box-shadow: var(--f-glow-strong);
   }
 }
+/* Active-seat halo: a themed accent glow that breathes around whoever is to act.
+   Uses filter (not box-shadow) so it hugs the cards/text and never fights the
+   Framer transform (layout + bounce) on the same pod. */
+@keyframes fActGlow {
+  0%,
+  100% {
+    filter: drop-shadow(0 0 3px var(--f-accent));
+  }
+  50% {
+    filter: drop-shadow(0 0 12px var(--f-accent));
+  }
+}
 @keyframes fPop {
   from {
     opacity: 0;

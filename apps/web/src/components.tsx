@@ -1,17 +1,20 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { AnimatePresence, motion, useAnimationControls, useSpring, useTransform } from "framer-motion";
+import { AnimatePresence, animate, motion, useAnimationControls, useMotionValue, useSpring, useTransform } from "framer-motion";
 import { BOT_STYLE_META, type BotStyle, type LobbyTableView, type SeatView, type TableView } from "@kig/protocol";
-import { act, addBot, createTable, deleteTable, joinTable, lastHand, leave, removeBot, sendChat, setAutoDeal, setPaused, sit, startHand, topUp } from "./socket";
+import { act, addBot, createTable, deleteTable, joinTable, lastHand, leave, removeBot, sendChat, setActionTime, setAutoDeal, setPaused, sit, startHand, topUp } from "./socket";
 import { claimUsername, logout, uploadAvatar } from "./api";
 import { useStore } from "./store";
 import { betTrayRowV, betTrayV, dockV, ease, itemV, quick, smooth, snappy, soft, staggerV, tap } from "./motion";
 import { THEMES, type ThemeId } from "./themes";
 
 const SUIT: Record<string, string> = { c: "♣", d: "♦", h: "♥", s: "♠" };
-type CardSize = "sm" | "md" | "lg";
+type CardSize = "sm" | "md" | "ml" | "lg";
 const DIMS: Record<CardSize, { w: number; h: number; r: number; rank: number; suit: number; pad: number }> = {
   sm: { w: 30, h: 42, r: 6, rank: 9, suit: 14, pad: 4 },
   md: { w: 46, h: 64, r: 7, rank: 12, suit: 23, pad: 6 },
+  // "ml" (medium-large) — the hero's own hole cards on mobile: prominent, but
+  // trimmed from the desktop "lg" so they don't dominate the narrow phone felt.
+  ml: { w: 52, h: 73, r: 8, rank: 14, suit: 27, pad: 7 },
   lg: { w: 64, h: 90, r: 9, rank: 16, suit: 32, pad: 8 },
 };
 
@@ -60,14 +63,22 @@ function useAwardedStack(stack: number, won: number): number {
 }
 
 // ---------------- money ----------------
-// Every chip amount is stored as an integer number of CENTS (so $0.25/$0.50
+// Every chip amount is stored as an integer number of CENTS (so $0.05/$0.10
 // blinds are exact and the engine still works in whole units). The UI shows them
-// as dollars via `usd`; amounts are picked with chips/steppers, never typed.
+// as dollars via `usd`; amounts are picked with chips/steppers or typed (parseUsd).
 
 /** Cents → dollar string: 4000→"$40", 25→"$0.25", 150→"$1.50", 4025→"$40.25". */
 function usd(cents: number): string {
   const v = cents / 100;
   return "$" + (Number.isInteger(v) ? v.toLocaleString() : v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+}
+
+/** Dollar string → cents, the inverse of `usd`: "$40"→4000, "5"→500, "0.05"→5.
+ *  Strips "$"/commas/stray chars; returns NaN for un-parseable input so callers
+ *  can fall back to the prior value. */
+function parseUsd(str: string): number {
+  const n = parseFloat(str.replace(/[^0-9.]/g, ""));
+  return Number.isFinite(n) ? Math.round(n * 100) : NaN;
 }
 
 // ---------------- cards ----------------
@@ -103,7 +114,7 @@ export function PlayingCard({
     transition: { type: "spring" as const, stiffness: 150, damping: 33, mass: 1.15, delay },
   };
   if (card === "back")
-    return <motion.div {...deal} style={{ ...base, background: "var(--f-back)", border: "1px solid var(--f-back-border)" }} />;
+    return <motion.div {...deal} style={{ ...base, background: "var(--f-back)", border: "1px solid var(--f-back-border)", boxShadow: (size === "lg" ? "var(--f-hero-shadow)" : "var(--f-card-shadow)") + ", inset 0 1px 0 rgba(255,255,255,.14)" }} />;
 
   const rank = card[0] === "T" ? "10" : card[0];
   const red = card[1] === "h" || card[1] === "d";
@@ -234,17 +245,17 @@ function ActionBadge({ action, desktop = false }: { action: SeatView["lastAction
       // Aggressive moves pop (snappy); quiet moves (check/call/fold) fade in smoothly.
       transition={aggressive ? snappy : smooth}
       style={{
-        fontSize: desktop ? 10 : 8.5,
+        fontSize: desktop ? 9 : 8,
         fontWeight: 800,
-        letterSpacing: 0.6,
+        letterSpacing: 0.5,
         textTransform: "uppercase",
         borderRadius: 99,
-        padding: desktop ? "3px 10px" : "2px 8px",
+        padding: desktop ? "2px 9px" : "2px 7px",
         whiteSpace: "nowrap",
         background: aggressive ? "var(--f-accent)" : "var(--f-elevated)",
         color: aggressive ? "var(--f-accent-ink)" : action.kind === "fold" ? "var(--f-muted)" : "var(--f-ink)",
         border: aggressive ? "none" : "1px solid var(--f-surface-border)",
-        boxShadow: "0 4px 12px rgba(0,0,0,.4)",
+        boxShadow: "0 3px 9px rgba(0,0,0,.35)",
       }}
     >
       {/* Aggressive moves carry their size — "RAISE" alone makes everyone re-scan
@@ -260,7 +271,7 @@ function ActionBadge({ action, desktop = false }: { action: SeatView["lastAction
  *  and the pot, and the gap to the opponent's chip *is* the amount to call. An
  *  all-in bet gets an accent ring so the do-or-die state still reads at a glance. */
 function BetChip({ amount, desktop = false, allin = false }: { amount: number; desktop?: boolean; allin?: boolean }) {
-  const disc = desktop ? 14 : 11;
+  const disc = desktop ? 10 : 8;
   return (
     <div
       style={{
@@ -274,7 +285,7 @@ function BetChip({ amount, desktop = false, allin = false }: { amount: number; d
         whiteSpace: "nowrap",
       }}
     >
-      <span style={{ width: disc, height: disc, borderRadius: 99, background: "radial-gradient(circle at 38% 34%,rgba(255,255,255,.95),rgba(255,255,255,.25))", boxShadow: "inset 0 0 0 2px rgba(255,255,255,.4)", flex: "none" }} />
+      <span style={{ width: disc, height: disc, borderRadius: 99, background: "radial-gradient(circle at 40% 34%,rgba(255,255,255,.9),rgba(255,255,255,.5))", boxShadow: "inset 0 0 0 1px rgba(255,255,255,.55)", flex: "none" }} />
       <span style={{ fontFamily: "var(--f-num-font)", fontSize: desktop ? 15 : 13, fontWeight: 700, color: "var(--f-chip-ink)" }}>{usd(amount)}</span>
     </div>
   );
@@ -301,7 +312,18 @@ function FeltCenter({ view, desktop, anchors, potFy, betT, size }: { view: Table
   const restFrac = (seatNo: number) => {
     const a = anchorMap.get(seatNo);
     if (!a) return { fx: 0.5, fy: potFy };
-    return { fx: a.fx + (0.5 - a.fx) * betT, fy: a.fy + (potFy - a.fy) * betT };
+    // Opponent pods are tall and reach down toward the pot, so their bet chip must
+    // sit closer to the pot to clear the stack pill; the hero pod is pinned to the
+    // very bottom with room, so its chip stays lower (short of the board). On mobile
+    // the pot pill is wide relative to the felt, so ease opponents' chips back off it
+    // (0.69 tucked a side-seat chip under the pill) — they read as "in front of you".
+    const isHero = seatNo === view.youSeat;
+    const t = isHero ? betT : desktop ? 0.69 : 0.56;
+    // Mobile: side seats sit at the pot's own height, so a chip lerped to the pot
+    // center lands *behind* the wide pill. Aim opponents a touch below it instead,
+    // so live bets ring cleanly under the pot (the hero's chip already sits lower).
+    const targetFy = isHero || desktop ? potFy : potFy + 0.05;
+    return { fx: a.fx + (0.5 - a.fx) * t, fy: a.fy + (targetFy - a.fy) * t };
   };
 
   // Resting chips only for LIVE, unfolded bets. A hand that ENDS (showdown /
@@ -443,7 +465,7 @@ function FeltCenter({ view, desktop, anchors, potFy, betT, size }: { view: Table
       <AnimatePresence>
         {burst && (
           <div key={burst.id} style={{ pointerEvents: "none" }}>
-            <div style={{ position: "absolute", left: "50%", top: topPct(potFy), width: 92, height: 92, borderRadius: 99, border: "2px solid var(--f-accent)", transform: "translate(-50%,-50%)", animation: "fRipple .6s ease-out forwards", zIndex: 4, opacity: 0.85 }} />
+            <div style={{ position: "absolute", left: "50%", top: topPct(potFy), width: desktop ? 92 : 64, height: desktop ? 92 : 64, borderRadius: 99, border: "2px solid var(--f-accent)", transform: "translate(-50%,-50%)", animation: "fRipple .6s ease-out forwards", zIndex: 4, opacity: 0.85 }} />
             <div style={{ position: "absolute", left: "50%", top: `calc(${topPct(potFy)} - 32px)`, transform: "translate(-50%,0)", fontFamily: "var(--f-num-font)", fontSize: desktop ? 17 : 15, fontWeight: 700, color: "var(--f-accent)", animation: "fFloatUp .9s ease-out forwards", zIndex: 6, whiteSpace: "nowrap" }}>
               +{usd(burst.amount)}
             </div>
@@ -451,13 +473,17 @@ function FeltCenter({ view, desktop, anchors, potFy, betT, size }: { view: Table
         )}
       </AnimatePresence>
 
-      {/* the pot pill — count-up number, thumps when chips land */}
-      <motion.div animate={thump} style={{ position: "absolute", left: "50%", top: topPct(potFy), transform: "translate(-50%,-50%)", zIndex: 3 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 8, padding: desktop ? "7px 17px" : "6px 15px", borderRadius: 99, background: "var(--f-elevated)", border: "1px solid var(--f-surface-border)", boxShadow: "0 8px 24px rgba(0,0,0,.5)" }}>
-          <span style={{ fontSize: 9, fontWeight: 800, letterSpacing: 1.6, color: "var(--f-muted)" }}>POT</span>
-          <AnimatedNumber value={potShown} format={usd} style={{ fontFamily: "var(--f-num-font)", fontSize: desktop ? 19 : 20, fontWeight: 700, color: "var(--f-pot-num)" }} />
-        </div>
-      </motion.div>
+      {/* the pot pill — count-up number, thumps when chips land. The translate
+          centering lives on a STATIC wrapper; the thump (scale) animates the inner
+          pill only. Otherwise Framer's transform control (driving `thump`) resolves
+          to `transform: none` at rest and clobbers the inline translate(-50%,-50%),
+          which shoved the pill ~half-its-width off-center after every chip sweep. */}
+      <div style={{ position: "absolute", left: "50%", top: topPct(potFy), transform: "translate(-50%,-50%)", zIndex: 3 }}>
+        <motion.div animate={thump} style={{ display: "flex", alignItems: "center", gap: desktop ? 8 : 6, padding: desktop ? "7px 17px" : "5px 13px", borderRadius: 99, background: "var(--f-elevated)", border: "1px solid var(--f-surface-border)", boxShadow: "0 8px 24px rgba(0,0,0,.5)" }}>
+          <span style={{ fontSize: desktop ? 9 : 8.5, fontWeight: 800, letterSpacing: 1.6, color: "var(--f-muted)" }}>POT</span>
+          <AnimatedNumber value={potShown} format={usd} style={{ fontFamily: "var(--f-num-font)", fontSize: desktop ? 19 : 17, fontWeight: 700, color: "var(--f-pot-num)" }} />
+        </motion.div>
+      </div>
     </>
   );
 }
@@ -472,26 +498,33 @@ export function SeatPod({ s, deadlineTs, serverNow, won, dealIndex = 0, desktop 
   // keeps the compact size so side seats don't collide with the board.
   const cardSize: CardSize = desktop ? "md" : "sm";
   const cd = DIMS[cardSize];
-  const pairW = cd.w * 2 + 3;
+  const pairW = cd.w * 2 + 2;
+  // Opponent identity sized up so faces + stacks read at a glance — approaching the
+  // hero pod (avatar 56 / name 17 / stack 19), kept a touch smaller so seats still fit.
+  const avaSize = desktop ? 52 : 31;
+  const nameSize = desktop ? 14.5 : 11.5;
+  const stackSize = desktop ? 17 : 12.5;
+  const capSize = desktop ? 9 : 7.5;
   return (
-    <motion.div layout initial={{ opacity: 0, scale: 0.8 }} animate={{ opacity: s.status === "folded" ? 0.36 : 1, scale: winner ? 1.06 : 1 }} transition={soft} style={{ position: "relative", display: "flex", flexDirection: "column", alignItems: "center", gap: 5, width: Math.max(66, pairW), filter: winner ? "drop-shadow(0 0 9px var(--f-accent))" : undefined }}>
+    <motion.div initial={{ opacity: 0, scale: 0.8 }} animate={{ opacity: s.status === "folded" ? 0.36 : 1, scale: winner ? 1.06 : 1, y: acting ? [0, -5, 0] : 0 }} transition={acting ? { y: { repeat: Infinity, duration: 1.3, ease: "easeInOut" }, default: soft } : soft} style={{ position: "relative", display: "flex", flexDirection: "column", alignItems: "center", gap: 6, width: Math.max(desktop ? 100 : 72, pairW), filter: winner ? "drop-shadow(0 0 9px var(--f-accent))" : undefined, animation: acting ? "fActGlow 1.3s ease-in-out infinite" : undefined }}>
       {s.lastAction && !winner && (
-        <div style={{ position: "absolute", top: -14, left: "50%", transform: "translateX(-50%)", zIndex: 6 }}>
+        <div style={{ position: "absolute", top: -11, left: "50%", transform: "translateX(-50%)", zIndex: 6 }}>
           <ActionBadge action={s.lastAction} desktop={desktop} />
         </div>
       )}
-      <div style={{ position: "relative", display: "flex", gap: 3 }}>
+      <div style={{ position: "relative", display: "flex", gap: 2 }}>
         {acting && deadlineTs != null && serverNow != null && (
           <div style={{ position: "absolute", right: -13, top: -13, zIndex: 3 }}>
             <TurnTimer deadlineTs={deadlineTs} serverNow={serverNow} size={28} />
           </div>
         )}
-        {/* Fixed-size slot so the pod never reflows; on a fold the cards MUCK —
-            slide down into the felt, shrink and fade — via the exit animation. */}
-        <div style={{ position: "relative", width: pairW, height: cd.h }}>
-          <AnimatePresence>
-            {s.hasCards && (
-              <motion.div key="cards" exit={{ opacity: 0, y: 26, scale: 0.55, rotateZ: 7, transition: { duration: 0.55, ease } }} style={{ position: "absolute", inset: 0, display: "flex", gap: 3 }}>
+        {/* The slot holds the dealt cards during a hand and a big avatar between
+            hands — same footprint either way, so the pod never changes height and
+            you can always see who's in the seat. On a fold the cards MUCK out. */}
+        <div style={{ position: "relative", width: pairW, height: cd.h, display: "flex", alignItems: "center", justifyContent: "center" }}>
+          <AnimatePresence initial={false}>
+            {s.hasCards ? (
+              <motion.div key="cards" exit={{ opacity: 0, y: 26, scale: 0.55, rotateZ: 7, transition: { duration: 0.55, ease } }} style={{ position: "absolute", inset: 0, display: "flex", gap: 2 }}>
                 {s.holeCards ? (
                   <>
                     <PlayingCard card={s.holeCards[0]} size={cardSize} delay={base} />
@@ -503,6 +536,10 @@ export function SeatPod({ s, deadlineTs, serverNow, won, dealIndex = 0, desktop 
                     <PlayingCard card="back" size={cardSize} delay={base + CARD_GAP} />
                   </>
                 )}
+              </motion.div>
+            ) : (
+              <motion.div key="ava" initial={{ opacity: 0, scale: 0.85 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.85 }} transition={soft} style={{ borderRadius: 99, padding: 2, background: "var(--f-elevated)", boxShadow: "0 3px 12px rgba(0,0,0,.3), 0 0 0 1.5px var(--f-surface-border)" }}>
+                <Avatar name={s.name} url={s.avatarUrl} size={avaSize} />
               </motion.div>
             )}
           </AnimatePresence>
@@ -518,14 +555,10 @@ export function SeatPod({ s, deadlineTs, serverNow, won, dealIndex = 0, desktop 
           {s.handRank}
         </div>
       )}
-      <div style={{ display: "flex", alignItems: "center", gap: 4, maxWidth: 72 }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 4, maxWidth: desktop ? 100 : 68, marginTop: 1 }}>
         {s.isHost && <HostBadge />}
-        {s.isBot ? (
-          <span style={{ fontSize: 7.5, fontWeight: 800, letterSpacing: 0.5, color: "var(--f-accent-ink)", background: "var(--f-accent)", borderRadius: 4, padding: "1px 3px", flex: "none" }}>BOT</span>
-        ) : (
-          <Avatar name={s.name} url={s.avatarUrl} size={16} />
-        )}
-        <span style={{ fontSize: 11, fontWeight: 600, color: winner || acting ? "var(--f-accent)" : "var(--f-robby-name)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+        {s.isBot && <span style={{ fontSize: 7.5, fontWeight: 800, letterSpacing: 0.5, color: "var(--f-muted)", background: "var(--f-slot)", border: "1px solid var(--f-slot-border)", borderRadius: 4, padding: "1px 4px", flex: "none" }}>BOT</span>}
+        <span style={{ fontSize: nameSize, fontWeight: 700, color: winner ? "var(--f-accent)" : "var(--f-ink)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
           {s.name}
         </span>
       </div>
@@ -533,26 +566,27 @@ export function SeatPod({ s, deadlineTs, serverNow, won, dealIndex = 0, desktop 
           not the pot / their bet / their winnings (all bare $-figures otherwise). A
           busted seat says so — "$0" alone looks like a glitch, and the host needs
           the cue to top the player up or clear the seat. */}
-      <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 1 }}>
+      <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 2 }}>
         {s.status === "idle" && shownStack <= 0 ? (
           // "idle" = seated but not dealt in — never a live all-in (that's "allin").
-          <div style={{ fontSize: 9, fontWeight: 800, letterSpacing: 0.6, color: "#e2726b", border: "1px solid #e2726b", borderRadius: 99, padding: "2px 9px" }}>BUSTED</div>
+          <div style={{ fontSize: desktop ? 11 : 9, fontWeight: 800, letterSpacing: 0.6, color: "#e2726b", border: "1px solid #e2726b", borderRadius: 99, padding: "2px 11px" }}>BUSTED</div>
         ) : (
           <div
             style={{
-              fontSize: 11,
+              fontSize: stackSize,
               fontFamily: "var(--f-num-font)",
-              color: acting ? "var(--f-accent)" : "var(--f-ink)",
-              border: acting ? "1px solid var(--f-accent)" : "1px solid var(--f-surface-border)",
+              fontWeight: 700,
+              color: "var(--f-ink)",
+              background: "var(--f-slot)",
+              border: "1px solid var(--f-slot-border)",
               borderRadius: 99,
-              padding: "1px 9px",
-              animation: acting ? "fPulse 1.6s ease-in-out infinite" : undefined,
+              padding: desktop ? "3px 14px" : "2px 10px",
             }}
           >
             <AnimatedNumber value={shownStack} format={usd} />
           </div>
         )}
-        <span style={{ fontSize: 8, fontWeight: 800, letterSpacing: 0.8, color: "var(--f-muted)", textTransform: "uppercase" }}>Stack</span>
+        <span style={{ fontSize: capSize, fontWeight: 700, letterSpacing: 0.4, color: "var(--f-muted)", textTransform: "uppercase" }}>Stack</span>
       </div>
       {/* The seat's live bet now sits on the felt as a chip (see FeltCenter);
           the pod stays quiet, showing only its winnings when the hand is done. */}
@@ -574,9 +608,11 @@ export function Board({ view, desktop = false }: { view: TableView; desktop?: bo
   return (
     <div style={{ display: "flex", gap: desktop ? 9 : 7 }}>
       {slots.map((c, i) => (
-        // Flop cards cascade (0/0.28/0.56s); the turn & river get their own beat
+        // Flop cards cascade (0/0.16/0.32s); the turn & river get their own beat
         // (they arrive one at a time behind the street hold) and a face-up flip.
-        <PlayingCard key={i} card={c} size={desktop ? "lg" : "md"} delay={i < 3 ? i * 0.28 : 0.12} reveal />
+        // Key by card value (not index) so a real card never re-mounts + replays
+        // its reveal drop on an incidental board re-render (pot count-up, badges).
+        <PlayingCard key={c ?? `slot-${i}`} card={c} size={desktop ? "lg" : "md"} delay={i < 3 ? i * 0.16 : 0.12} reveal />
       ))}
     </div>
   );
@@ -589,11 +625,13 @@ export function Board({ view, desktop = false }: { view: TableView; desktop?: bo
  *  committed-bet chip (which is lerped from here toward the pot). */
 function arcFrac(i: number, k: number, desktop: boolean): { fx: number; fy: number } {
   const cx = 0.5;
-  const cy = desktop ? 0.5 : 0.45;
+  // Mobile: pull the arc up so the widest side seats + their stack pills clear the
+  // (now lower, more central) community board on a short portrait column.
+  const cy = desktop ? 0.5 : 0.40;
   // Mobile: keep the arc narrow enough that the far-left/right seats (and their
   // cards + stack pills) stay fully on a ~380–500px viewport.
-  const rx = desktop ? 0.378 : 0.36;
-  const ry = desktop ? 0.396 : 0.351;
+  const rx = desktop ? 0.378 : 0.34;
+  const ry = desktop ? 0.396 : 0.33;
   const a = ((130 + ((i + 1) / (k + 1)) * 280) * Math.PI) / 180;
   return { fx: cx + rx * Math.cos(a), fy: cy + ry * Math.sin(a) };
 }
@@ -641,7 +679,15 @@ export function OvalTable({ view, desktop = false }: { view: TableView; desktop?
   useEffect(() => {
     const el = layerRef.current;
     if (!el) return;
-    const measure = () => setSize({ w: el.clientWidth, h: el.clientHeight });
+    // Only re-render on a real size change (>1px). An unguarded setSize fires on
+    // every sub-pixel ResizeObserver tick — dock growth, iOS URL-bar show/hide —
+    // and (with %-positioned pods) reflows the whole seat ring, reading as "swim".
+    const measure = () =>
+      setSize((prev) => {
+        const w = el.clientWidth;
+        const h = el.clientHeight;
+        return Math.abs(w - prev.w) > 1 || Math.abs(h - prev.h) > 1 ? { w, h } : prev;
+      });
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
@@ -651,10 +697,10 @@ export function OvalTable({ view, desktop = false }: { view: TableView; desktop?
   // Where the pot, board, and hero sit vertically (0..1 of the layer). The pot
   // pill floats above the board; committed chips rest `BET_T` of the way from
   // their seat toward the pot.
-  const POT_FY = desktop ? 0.3 : 0.32;
-  const BOARD_FY = desktop ? 0.45 : 0.47;
-  const HERO_FY = desktop ? 0.9 : 0.88;
-  const BET_T = 0.42;
+  const POT_FY = desktop ? 0.32 : 0.36;
+  const BOARD_FY = desktop ? 0.45 : 0.57;
+  const HERO_FY = desktop ? 0.9 : 0.86;
+  const BET_T = desktop ? 0.55 : 0.44;
   const anchors: SeatAnchor[] = [
     ...opponents.map((s, i) => ({ seatNo: s.seatNo, ...arcFrac(i, opponents.length, desktop) })),
     ...(hero ? [{ seatNo: hero.seatNo, fx: 0.5, fy: HERO_FY }] : []),
@@ -695,12 +741,12 @@ export function OvalTable({ view, desktop = false }: { view: TableView; desktop?
         </div>
 
         {hero && (
-          <motion.div animate={{ opacity: betTray ? 0 : 1 }} transition={quick} style={{ position: "absolute", bottom: desktop ? "3%" : 4, left: "50%", transform: "translateX(-50%)", display: "flex", flexDirection: "column", alignItems: "center", gap: 10, pointerEvents: betTray ? "none" : "auto", zIndex: 4 }}>
+          <motion.div animate={{ opacity: betTray ? 0 : 1 }} transition={quick} style={{ position: "absolute", bottom: desktop ? "3%" : "3%", left: "50%", transform: "translateX(-50%)", display: "flex", flexDirection: "column", alignItems: "center", gap: desktop ? 10 : 8, pointerEvents: betTray ? "none" : "auto", zIndex: 4 }}>
             <AnimatePresence>
               {hero.hasCards && (
                 <motion.div key="hc" exit={{ opacity: 0, y: 30, scale: 0.6, rotateZ: 6, transition: { duration: 0.55, ease } }} style={{ display: "flex", gap: 10 }}>
-                  <PlayingCard card={hero.holeCards?.[0] ?? "back"} size="lg" tilt={-4} delay={0} />
-                  <PlayingCard card={hero.holeCards?.[1] ?? "back"} size="lg" tilt={4} delay={CARD_GAP} />
+                  <PlayingCard card={hero.holeCards?.[0] ?? "back"} size={desktop ? "lg" : "ml"} tilt={-4} delay={0} />
+                  <PlayingCard card={hero.holeCards?.[1] ?? "back"} size={desktop ? "lg" : "ml"} tilt={4} delay={CARD_GAP} />
                 </motion.div>
               )}
             </AnimatePresence>
@@ -712,37 +758,42 @@ export function OvalTable({ view, desktop = false }: { view: TableView; desktop?
             {hero.lastAction && heroWon <= 0 && <ActionBadge action={hero.lastAction} desktop={desktop} />}
             {/* Avatar broken out into its own bigger, ringed circle that sits on the
                 pill's left edge — the player's face is the anchor of their seat. */}
-            <div style={{ display: "flex", alignItems: "center" }}>
+            <div style={{ display: "flex", alignItems: "center", maxWidth: desktop ? undefined : "calc(100vw - 16px)" }}>
               {!hero.isBot && (
-                <div style={{ position: "relative", zIndex: 1, marginRight: -18, borderRadius: 99, padding: 3, background: "var(--f-elevated)", boxShadow: "0 6px 18px rgba(0,0,0,.5), 0 0 0 2px var(--f-accent)" }}>
-                  <Avatar name={hero.name} url={hero.avatarUrl} size={56} />
+                <div style={{ position: "relative", zIndex: 1, flex: "none", marginRight: desktop ? -18 : -14, borderRadius: 99, padding: 3, background: "var(--f-elevated)", boxShadow: "0 6px 18px rgba(0,0,0,.5), 0 0 0 2px var(--f-accent)" }}>
+                  <Avatar name={hero.name} url={hero.avatarUrl} size={desktop ? 56 : 44} />
                 </div>
               )}
               <motion.div
-                layout
+                animate={{ y: hero.isToAct ? [0, -5, 0] : 0 }}
+                transition={hero.isToAct ? { y: { repeat: Infinity, duration: 1.3, ease: "easeInOut" } } : soft}
                 style={{
                   display: "flex",
                   alignItems: "center",
-                  gap: 12,
+                  minWidth: 0,
+                  gap: desktop ? 12 : 8,
                   background: hero.isToAct ? "var(--f-acting-bg)" : "var(--f-surface)",
                   border: hero.isToAct ? "2px solid var(--f-accent)" : "2px solid var(--f-surface-border)",
                   borderRadius: 99,
-                  padding: hero.isBot ? "10px 22px" : "10px 22px 10px 30px",
-                  animation: hero.isToAct ? "fPulse 2s ease-in-out infinite" : undefined,
+                  padding: hero.isBot ? (desktop ? "10px 22px" : "8px 16px") : desktop ? "10px 22px 10px 30px" : "8px 14px 8px 22px",
+                  animation: hero.isToAct ? "fPulse 1.3s ease-in-out infinite" : undefined,
                   boxShadow: heroWon > 0 ? "0 0 22px -2px var(--f-accent)" : "var(--f-glow-soft)",
                 }}
               >
                 {hero.isToAct && view.deadlineTs != null && (
-                  <TurnTimer deadlineTs={view.deadlineTs} serverNow={view.serverNow} size={40} />
+                  <TurnTimer deadlineTs={view.deadlineTs} serverNow={view.serverNow} size={desktop ? 40 : 32} />
                 )}
-                {hero.isHost && <HostBadge big />}
-                <span style={{ fontSize: 17, fontWeight: 700 }}>{hero.name}</span>
+                {/* On mobile the pill is narrow; when the celebratory "Won $N" is also
+                    present, drop the (redundant — TopBar already shows it) HOST badge so
+                    the name doesn't get squeezed to an ellipsis. */}
+                {hero.isHost && (desktop || heroWon <= 0) && <HostBadge big={desktop} />}
+                <span style={{ fontSize: desktop ? 17 : 14, fontWeight: 700, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{hero.name}</span>
                 {/* Stack, captioned to match the opponent pods — so "$196" reads as chips-in-hand. */}
-                <div style={{ display: "flex", flexDirection: "column", alignItems: "center", lineHeight: 1.05 }}>
-                  <AnimatedNumber value={heroShownStack} format={usd} style={{ fontSize: 19, fontWeight: 800, color: hero.isToAct ? "var(--f-accent)" : "var(--f-ink)", fontFamily: "var(--f-num-font)" }} />
-                  <span style={{ fontSize: 10, fontWeight: 800, letterSpacing: 1, color: "var(--f-muted)", textTransform: "uppercase" }}>Stack</span>
+                <div style={{ display: "flex", flexDirection: "column", alignItems: "center", flex: "none", lineHeight: 1.05 }}>
+                  <AnimatedNumber value={heroShownStack} format={usd} style={{ fontSize: desktop ? 19 : 16, fontWeight: 800, color: hero.isToAct ? "var(--f-accent)" : "var(--f-ink)", fontFamily: "var(--f-num-font)" }} />
+                  <span style={{ fontSize: desktop ? 10 : 9, fontWeight: 800, letterSpacing: 1, color: "var(--f-muted)", textTransform: "uppercase" }}>Stack</span>
                 </div>
-                {heroWon > 0 && <span style={{ fontSize: 14, fontWeight: 800, letterSpacing: 0.3, textTransform: "uppercase", color: "var(--f-accent)", fontFamily: "var(--f-num-font)" }}>Won {usd(heroWon)}</span>}
+                {heroWon > 0 && <span style={{ fontSize: desktop ? 14 : 12, fontWeight: 800, letterSpacing: 0.3, textTransform: "uppercase", color: "var(--f-accent)", fontFamily: "var(--f-num-font)", flex: "none" }}>Won {usd(heroWon)}</span>}
               </motion.div>
             </div>
           </motion.div>
@@ -780,24 +831,7 @@ function SeatControls({ view, desktop = false }: { view: TableView; desktop?: bo
   );
 }
 
-/**
- * Between-hands link from the dock into the full Host controls screen (deal /
- * pause / auto-deal, the roster + add/remove bots, and close-&-settle all live
- * there now). Host-only.
- */
-function HostControlsLink({ onClick }: { onClick: () => void }) {
-  return (
-    <motion.button
-      whileTap={tap}
-      onClick={onClick}
-      style={{ marginTop: 12, width: "100%", padding: "11px 0", borderRadius: 12, background: "transparent", border: "1px solid var(--f-surface-border)", color: "var(--f-muted)", fontSize: 13, fontWeight: 600, cursor: "pointer" }}
-    >
-      Host controls →
-    </motion.button>
-  );
-}
-
-export function Dock({ view, onSettle, onSummary, onHost, desktop = false }: { view: TableView; onSettle?: () => void; onSummary?: () => void; onHost?: () => void; desktop?: boolean }) {
+export function Dock({ view, onSettle, onSummary, desktop = false }: { view: TableView; onSettle?: () => void; onSummary?: () => void; desktop?: boolean }) {
   const [raising, setRaising] = useState(false);
   const [amt, setAmt] = useState(0);
   // Guard against a double-tap on "Bet" bleeding straight into the confirm tap:
@@ -893,7 +927,6 @@ export function Dock({ view, onSettle, onSummary, onHost, desktop = false }: { v
               </div>
             )}
             <SeatControls view={view} desktop={desktop} />
-            {view.isHost && !view.sessionEnded && <HostControlsLink onClick={() => onHost?.()} />}
           </motion.div>
         )}
       </DockWrap>
@@ -943,7 +976,6 @@ export function Dock({ view, onSettle, onSummary, onHost, desktop = false }: { v
         )}
         {/* Rebuy / leave are only safe between hands (server blocks them mid-hand). */}
         {view.phase === "waiting" && <SeatControls view={view} desktop={desktop} />}
-        {view.phase === "waiting" && view.isHost && !view.sessionEnded && <HostControlsLink onClick={() => onHost?.()} />}
       </DockWrap>
     );
   }
@@ -961,15 +993,15 @@ export function Dock({ view, onSettle, onSummary, onHost, desktop = false }: { v
           swapping the whole dock to a separate screen — the Fold/Call row never moves. */}
       <AnimatePresence>
         {raising && legal.canRaise && (
-          <RaiseTray view={view} amt={amt} setAmt={setAmt} min={min} max={max} onInteract={() => setArmed(true)} />
+          <RaiseTray view={view} amt={amt} setAmt={setAmt} min={min} max={max} desktop={desktop} onInteract={() => setArmed(true)} />
         )}
       </AnimatePresence>
       {view.lastCall && (
         <div style={{ textAlign: "center", fontSize: 11, fontWeight: 700, letterSpacing: 0.8, color: "var(--f-accent)", marginBottom: 8 }}>· LAST HAND ·</div>
       )}
       <div style={{ display: "flex", gap: 10 }}>
-        <SecondaryBtn label="Fold" onClick={() => act({ kind: "fold" })} />
-        <SecondaryBtn label={legal.canCheck ? "Check" : `Call ${usd(legal.callAmount)}`} onClick={() => act(legal.canCheck ? { kind: "check" } : { kind: "call" })} />
+        <SecondaryBtn tone="danger" label="Fold" onClick={() => act({ kind: "fold" })} />
+        <SecondaryBtn tone={legal.canCheck ? "safe" : "warn"} label={legal.canCheck ? "Check" : `Call ${usd(legal.callAmount)}`} onClick={() => act(legal.canCheck ? { kind: "check" } : { kind: "call" })} />
         {legal.canRaise &&
           (raising ? (
             // Not visually disabled while unarmed — the guard in confirmRaise just
@@ -998,6 +1030,7 @@ function RaiseTray({
   setAmt,
   min,
   max,
+  desktop = false,
   onInteract,
 }: {
   view: TableView;
@@ -1005,14 +1038,35 @@ function RaiseTray({
   setAmt: (n: number) => void;
   min: number;
   max: number;
+  desktop?: boolean;
   onInteract?: () => void;
 }) {
   const trackRef = useRef<HTMLDivElement | null>(null);
   const step = Math.max(1, view.bigBlind);
+  const thumbW = desktop ? 20 : 28; // fatter thumb on mobile so a fingertip can grab it
   const clamp = (v: number) => Math.max(min, Math.min(max, v));
   // Presets land on big-blind multiples like the slider (a pot of $12.37 must
   // not produce a $6.19 bet), still clamped to the legal [min, max].
   const snap = (v: number) => clamp(Math.round(v / step) * step);
+
+  // Tap the amount to type an exact bet; clamps into the legal [min,max] raise range.
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const cancelEdit = useRef(false);
+  const openEdit = () => {
+    setDraft(String(amt / 100));
+    setEditing(true);
+  };
+  const commitEdit = () => {
+    if (cancelEdit.current) {
+      cancelEdit.current = false;
+      setEditing(false);
+      return;
+    }
+    const c = parseUsd(draft);
+    setAmt(clamp(Number.isNaN(c) ? amt : c));
+    setEditing(false);
+  };
 
   // The pot AS IT STANDS AFTER YOU CALL — the base every pot-relative size
   // multiplies. `view.pot` already contains every live bet including yours, so
@@ -1050,14 +1104,80 @@ function RaiseTray({
     return max;
   };
 
-  const fillPct = posOf(amt);
+  // --- Slider drag, tuned for 60fps ----------------------------------------
+  // The thumb + fill are driven by a Framer motion value (`pos`, the 0..1
+  // fraction along the track) written imperatively on each pointer move, so the
+  // thumb stays glued to the finger at the display's refresh rate — entirely off
+  // React's render path. Only the readout + "Raise to" label commit through
+  // state, and only once per frame. Positioning is `transform`/`width` on the
+  // compositor, not `left`% (which would relayout every frame).
   const dragging = useRef(false);
-  const fromEvent = (clientX: number) => {
+  const rectRef = useRef({ left: 0, width: 0 });
+  const [trackW, setTrackW] = useState(0);
+  const pos = useMotionValue(posOf(amt) / 100); // 0..1 fraction along the track
+  const thumbX = useMotionValue(0); // px translateX (compositor-only)
+  const fillW = useMotionValue(0); // px fill width
+  const glide = useRef<ReturnType<typeof animate> | null>(null);
+
+  // Keep the measured track width current (orientation / layout shifts) so the
+  // px transforms below stay pixel-accurate.
+  useLayoutEffect(() => {
     const el = trackRef.current;
     if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const pct = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
-    setAmt(snap(valOf(pct * 100)));
+    const measure = () => setTrackW(el.clientWidth);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Derive the px thumb offset + fill width from the fraction `pos` × the
+  // measured width. Re-subscribes on resize and fires on every `pos` change
+  // (drag / glide) — entirely off React's render path (no useTransform-vs-state
+  // staleness). `pos`/`thumbX`/`fillW` are stable, so this only re-runs on width.
+  useLayoutEffect(() => {
+    const apply = (p: number) => {
+      thumbX.set(p * trackW - thumbW / 2); // thumb centered on p
+      fillW.set(Math.max(0, p * trackW));
+    };
+    apply(pos.get());
+    return pos.on("change", apply);
+  }, [trackW, pos, thumbX, fillW, thumbW]);
+
+  // amt changed from OUTSIDE a drag (preset, ± nudge, a fresh turn) → glide the
+  // thumb there with a quick spring. The first sync (tray open) snaps, so the
+  // thumb doesn't slide in from zero every time the tray appears.
+  const firstSync = useRef(true);
+  useLayoutEffect(() => {
+    if (dragging.current) return;
+    const target = posOf(amt) / 100;
+    if (firstSync.current) {
+      firstSync.current = false;
+      pos.set(target);
+      return;
+    }
+    glide.current = animate(pos, target, { type: "spring", stiffness: 520, damping: 40 });
+    return () => glide.current?.stop();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [amt, min, max, potTo, twoPotTo]);
+
+  // Commit the dragged value to React state at most once per frame — the thumb
+  // is already moving imperatively, so the number + label just need to catch up
+  // (a 120Hz pointer would otherwise fire setAmt 120×/s and choke the render).
+  const rafId = useRef(0);
+  const nextAmt = useRef(amt);
+  useEffect(() => () => { if (rafId.current) cancelAnimationFrame(rafId.current); }, []);
+  const commit = (v: number) => {
+    nextAmt.current = clamp(Math.round(v));
+    if (!rafId.current) rafId.current = requestAnimationFrame(() => { rafId.current = 0; setAmt(nextAmt.current); });
+  };
+
+  const fromEvent = (clientX: number) => {
+    const { left, width } = rectRef.current;
+    if (!width) return;
+    const p = Math.min(1, Math.max(0, (clientX - left) / width));
+    pos.set(p); // finger-tracking, no React in the hot path
+    commit(valOf(p * 100)); // exact cents — smooth drag, no big-blind snapping
   };
 
   // Readout subtitle: how big the RAISE is as a fraction of the pot, plus the
@@ -1068,28 +1188,59 @@ function RaiseTray({
   const bbStr = (Number.isInteger(bbDeep) ? bbDeep : bbDeep.toFixed(1)) + " BB";
   const sub = [multStr, bbStr].filter(Boolean).join(" · ");
 
-  const presets: { label: string; v: number }[] = [
-    { label: "⅓", v: raiseTo(1 / 3) },
-    { label: "½", v: raiseTo(0.5) },
-    { label: "¾", v: raiseTo(0.75) },
-    { label: "Pot", v: potTo },
-    { label: "1½×", v: raiseTo(1.5) },
-    { label: "2×", v: twoPotTo },
-    { label: "Max", v: max },
-  ];
-  const ticks = [
-    { label: "½", v: raiseTo(0.5) },
-    { label: "Pot", v: potTo },
-    { label: "2×", v: twoPotTo },
-    { label: "All-in", v: max },
-  ].filter((t) => t.v >= min && t.v <= max);
+  // Presets follow how players actually size: preflop it's big-blind multiples
+  // (opens/3-bets), postflop it's pot geometry (½/¾/pot). `view.board` is empty
+  // preflop. Everything still snaps to a BB multiple and clamps to [min, max].
+  const preflop = view.board.length === 0;
+  const bbTo = (n: number) => n * view.bigBlind; // raise-TO of n big blinds
+  const presets: { label: string; v: number }[] = preflop
+    ? [
+        { label: "2BB", v: bbTo(2) },
+        { label: "3BB", v: bbTo(3) },
+        { label: "4BB", v: bbTo(4) },
+        { label: "5BB", v: bbTo(5) },
+        { label: "Max", v: max },
+      ]
+    : desktop
+      ? [
+          { label: "⅓", v: raiseTo(1 / 3) },
+          { label: "½", v: raiseTo(0.5) },
+          { label: "¾", v: raiseTo(0.75) },
+          { label: "Pot", v: potTo },
+          { label: "1½×", v: raiseTo(1.5) },
+          { label: "2×", v: twoPotTo },
+          { label: "Max", v: max },
+        ]
+      : // Mobile: 5 chips so each clears the ~44px touch target; 1½×/2× stay as
+        // slider ticks (reachable by drag) rather than a cramped 7-across row.
+        [
+          { label: "⅓", v: raiseTo(1 / 3) },
+          { label: "½", v: raiseTo(0.5) },
+          { label: "¾", v: raiseTo(0.75) },
+          { label: "Pot", v: potTo },
+          { label: "Max", v: max },
+        ];
+  const ticks = (preflop
+    ? [
+        { label: "2BB", v: bbTo(2) },
+        { label: "3BB", v: bbTo(3) },
+        { label: "5BB", v: bbTo(5) },
+        { label: "All-in", v: max },
+      ]
+    : [
+        { label: "½", v: raiseTo(0.5) },
+        { label: "Pot", v: potTo },
+        { label: "2×", v: twoPotTo },
+        { label: "All-in", v: max },
+      ]
+  ).filter((t) => t.v >= min && t.v <= max);
 
   const nudge = (dir: 1 | -1) => (
     <motion.button
       whileTap={tap}
       onClick={() => setAmt(snap(amt + dir * step))}
       aria-label={dir > 0 ? "Increase bet" : "Decrease bet"}
-      style={{ width: 40, height: 40, flex: "none", borderRadius: 12, border: "1px solid var(--f-surface-border)", background: "var(--f-surface)", color: "var(--f-ink)", fontSize: 22, lineHeight: 1, cursor: "pointer" }}
+      style={{ width: desktop ? 40 : 44, height: desktop ? 40 : 44, flex: "none", borderRadius: 12, border: "1px solid var(--f-surface-border)", background: "var(--f-surface)", color: "var(--f-ink)", fontSize: 22, lineHeight: 1, cursor: "pointer" }}
     >
       {dir > 0 ? "＋" : "−"}
     </motion.button>
@@ -1123,7 +1274,26 @@ function RaiseTray({
     >
       <motion.div variants={betTrayRowV} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 16, marginBottom: 14 }}>
         <div style={{ display: "flex", alignItems: "baseline", gap: 11, minWidth: 0 }}>
-          <span style={{ fontSize: 32, fontWeight: 800, fontFamily: "var(--f-num-font)", color: "var(--f-accent)", lineHeight: 1 }}>{usd(amt)}</span>
+          {editing ? (
+            <input
+              autoFocus
+              inputMode="decimal"
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onFocus={(e) => e.target.select()}
+              onBlur={commitEdit}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") e.currentTarget.blur();
+                else if (e.key === "Escape") {
+                  cancelEdit.current = true;
+                  e.currentTarget.blur();
+                }
+              }}
+              style={{ width: 128, fontSize: 32, fontWeight: 800, fontFamily: "var(--f-num-font)", color: "var(--f-accent)", lineHeight: 1, background: "transparent", border: "none", borderBottom: "2px solid var(--f-accent)", outline: "none", padding: 0 }}
+            />
+          ) : (
+            <span onClick={openEdit} style={{ fontSize: 32, fontWeight: 800, fontFamily: "var(--f-num-font)", color: "var(--f-accent)", lineHeight: 1, cursor: "text" }}>{usd(amt)}</span>
+          )}
           {sub && <span style={{ fontSize: 12.5, color: "var(--f-muted)", fontWeight: 600, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{sub}</span>}
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 8, flex: "none" }}>
@@ -1140,7 +1310,7 @@ function RaiseTray({
               key={p.label}
               whileTap={tap}
               onClick={() => setAmt(snap(p.v))}
-              style={{ flex: 1, minWidth: 0, padding: "10px 0", borderRadius: 11, cursor: "pointer", fontFamily: "inherit", fontSize: 12.5, fontWeight: 700, border: active ? "1px solid transparent" : "1px solid var(--f-surface-border)", background: active ? "var(--f-accent)" : "transparent", color: active ? "var(--f-accent-ink)" : "var(--f-ink)" }}
+              style={{ flex: 1, minWidth: 0, minHeight: desktop ? undefined : 40, padding: desktop ? "10px 0" : "11px 2px", borderRadius: 11, cursor: "pointer", fontFamily: "inherit", fontSize: desktop ? 12.5 : 13.5, fontWeight: 700, border: active ? "1px solid transparent" : "1px solid var(--f-surface-border)", background: active ? "var(--f-accent)" : "transparent", color: active ? "var(--f-accent-ink)" : "var(--f-ink)" }}
             >
               {p.label}
             </motion.button>
@@ -1152,13 +1322,20 @@ function RaiseTray({
         <div
           ref={trackRef}
           style={{ position: "absolute", left: 0, right: 0, top: 14, height: 34, cursor: "pointer", touchAction: "none" }}
-          onPointerDown={(e) => { dragging.current = true; e.currentTarget.setPointerCapture(e.pointerId); fromEvent(e.clientX); }}
-          onPointerMove={(e) => dragging.current && fromEvent(e.clientX)}
+          onPointerDown={(e) => {
+            dragging.current = true;
+            const r = e.currentTarget.getBoundingClientRect();
+            rectRef.current = { left: r.left, width: r.width }; // cache once — no per-move layout read
+            glide.current?.stop();
+            e.currentTarget.setPointerCapture(e.pointerId);
+            fromEvent(e.clientX);
+          }}
+          onPointerMove={(e) => { if (dragging.current) fromEvent(e.clientX); }}
           onPointerUp={(e) => { dragging.current = false; try { e.currentTarget.releasePointerCapture(e.pointerId); } catch { /* capture already released */ } }}
         >
           <div style={{ position: "absolute", left: 0, right: 0, top: 0, height: 34, borderRadius: 13, background: "var(--f-slider-track)", border: "1px solid var(--f-surface-border)" }} />
-          <div style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: `${fillPct}%`, borderRadius: "13px 0 0 13px", background: "var(--f-slider-fill)", opacity: 0.85 }} />
-          <div style={{ position: "absolute", top: -3, left: `${fillPct}%`, transform: "translateX(-50%)", width: 20, height: 40, borderRadius: 8, background: "var(--f-thumb)", boxShadow: "0 2px 8px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.4)", pointerEvents: "none" }} />
+          <motion.div style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: fillW, borderRadius: "13px 0 0 13px", background: "var(--f-slider-fill)", opacity: 0.85 }} />
+          <motion.div style={{ position: "absolute", top: -3, left: 0, x: thumbX, width: thumbW, height: 40, borderRadius: 8, background: "var(--f-thumb)", boxShadow: "0 2px 8px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.4)", pointerEvents: "none", willChange: "transform" }} />
           {ticks.map((t) => (
             <div key={t.label} style={{ position: "absolute", left: `${posOf(t.v)}%`, top: 0, bottom: 0, pointerEvents: "none" }}>
               <div style={{ position: "absolute", left: 0, top: 6, width: 2, height: 22, marginLeft: -1, background: "var(--f-tick)", borderRadius: 2 }} />
@@ -1196,6 +1373,26 @@ function BuyInPanel({ view, mode, onDone, grabber = false }: { view: TableView; 
   const deep = Math.round(amt / Math.max(1, view.bigBlind));
   const pct = max > min ? ((amt - min) / (max - min)) * 100 : 100;
   const seat = mode === "sit" ? lowestFreeSeat(view) : you?.seatNo ?? null;
+
+  // Tap the amount to type a custom buy-in. Committed values clamp into [min,max]
+  // exactly like the steppers/presets; Escape cancels without changing the amount.
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const cancelEdit = useRef(false);
+  const openEdit = () => {
+    setDraft(String(amt / 100));
+    setEditing(true);
+  };
+  const commitEdit = () => {
+    if (cancelEdit.current) {
+      cancelEdit.current = false;
+      setEditing(false);
+      return;
+    }
+    const c = parseUsd(draft);
+    setAmt(clamp(Number.isNaN(c) ? amt : c));
+    setEditing(false);
+  };
 
   const p1 = clamp(min + Math.round((max - min) / 3 / step) * step);
   const p2 = clamp(min + Math.round((2 * (max - min)) / 3 / step) * step);
@@ -1242,8 +1439,29 @@ function BuyInPanel({ view, mode, onDone, grabber = false }: { view: TableView; 
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 14 }}>
         <motion.button whileTap={tap} onClick={() => setAmt((a) => clamp(a - step))} style={stepBtn} aria-label="Less">−</motion.button>
         <div style={{ textAlign: "center" }}>
-          <div style={{ fontFamily: "var(--f-num-font)", fontSize: 42, fontWeight: 700, color: "var(--f-accent)", lineHeight: 1 }}>{usd(amt)}</div>
-          <div style={{ fontSize: 11.5, color: "var(--f-faint)", marginTop: 4 }}>{deep} BB deep</div>
+          {editing ? (
+            <input
+              autoFocus
+              inputMode="decimal"
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onFocus={(e) => e.target.select()}
+              onBlur={commitEdit}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") e.currentTarget.blur();
+                else if (e.key === "Escape") {
+                  cancelEdit.current = true;
+                  e.currentTarget.blur();
+                }
+              }}
+              style={{ width: 150, textAlign: "center", fontFamily: "var(--f-num-font)", fontSize: 42, fontWeight: 700, color: "var(--f-accent)", lineHeight: 1, background: "transparent", border: "none", borderBottom: "2px solid var(--f-accent)", outline: "none", padding: 0 }}
+            />
+          ) : (
+            <div onClick={openEdit} style={{ fontFamily: "var(--f-num-font)", fontSize: 42, fontWeight: 700, color: "var(--f-accent)", lineHeight: 1, cursor: "text" }}>
+              {usd(amt)}
+            </div>
+          )}
+          <div style={{ fontSize: 11.5, color: "var(--f-faint)", marginTop: 4 }}>{editing ? "type an amount · enter to set" : `${deep} BB deep · tap to edit`}</div>
         </div>
         <motion.button whileTap={tap} onClick={() => setAmt((a) => clamp(a + step))} style={stepBtn} aria-label="More">＋</motion.button>
       </div>
@@ -1339,14 +1557,13 @@ export function RebuyOverlay({ view, desktop = false, onClose }: { view: TableVi
           position: "relative",
           zIndex: 1,
           ...(desktop
-            ? { width: 430, maxWidth: "calc(100% - 32px)", margin: "0 auto", borderRadius: 22, border: "1px solid var(--f-surface-border)" }
-            : { borderRadius: "26px 26px 0 0", borderTop: "1px solid var(--f-surface-border)", maxWidth: 460, width: "100%", marginInline: "auto" }),
+            ? { width: 430, maxWidth: "calc(100% - 32px)", margin: "0 auto", borderRadius: 22, border: "1px solid var(--f-surface-border)", boxShadow: "0 30px 70px rgba(0,0,0,.5)" }
+            : { borderRadius: "26px 26px 0 0", borderTop: "1px solid var(--f-surface-border)", maxWidth: 460, width: "100%", marginInline: "auto", boxShadow: "0 -18px 40px rgba(0,0,0,.35)" }),
           background: "var(--f-elevated)",
           padding: desktop ? "28px 30px" : "20px 22px calc(30px + env(safe-area-inset-bottom))",
           display: "flex",
           flexDirection: "column",
           gap: 16,
-          boxShadow: "0 -18px 40px rgba(0,0,0,.35)",
         }}
       >
         <BuyInPanel view={view} mode="rebuy" onDone={onClose} grabber={!desktop} />
@@ -1715,7 +1932,7 @@ export function CreateForm({ desktop = false, onDone }: { desktop?: boolean; onD
   // Blinds presets in cents. Picking one rescales the buy-in range to keep the
   // same BB depth, so switching stakes never lands you on a min-below-blind error.
   const STAKES: [number, number][] = [
-    [500, 1000], [1000, 2000], [2500, 5000], [5000, 10000], [10000, 20000], [25000, 50000],
+    [5, 10], [10, 25], [25, 50], [50, 100], [100, 200], [250, 500], [500, 1000], [1000, 2000], [2500, 5000],
   ];
   const pickStake = (s: number, b: number) => {
     const minBB = Math.max(1, Math.round(minBuy / bb));
@@ -1857,7 +2074,7 @@ export function CreateForm({ desktop = false, onDone }: { desktop?: boolean; onD
 
   // Mobile: a single scrolling column; the top-bar back arrow cancels.
   return (
-    <div style={{ flex: 1, position: "relative", zIndex: 2, overflowY: "auto", padding: "8px 18px 24px", display: "flex", flexDirection: "column", gap: 20 }}>
+    <div style={{ flex: 1, position: "relative", zIndex: 2, overflowY: "auto", padding: "8px 18px calc(24px + env(safe-area-inset-bottom))", display: "flex", flexDirection: "column", gap: 20 }}>
       <div>
         <div style={{ fontSize: 23, fontWeight: 800, letterSpacing: -0.5, fontFamily: "var(--f-brand-font)", fontStyle: "var(--f-brand-style)", color: "var(--f-brand-color)" }}>New table</div>
         <div style={{ fontSize: 12.5, color: "var(--f-muted)", marginTop: 3 }}>Set the stakes for your home game.</div>
@@ -2010,6 +2227,39 @@ function ToggleRow({ title, sub, on, onToggle }: { title: string; sub: string; o
   );
 }
 
+/** A labeled row with a segmented control instead of a switch — title + sub, then
+ *  a track of equal-width preset pills (e.g. the turn clock). Sibling to ToggleRow. */
+function SegRow<T extends string | number>({ title, sub, options, value, onPick }: { title: string; sub: string; options: { value: T; label: string }[]; value: T; onPick: (v: T) => void }) {
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 12, width: "100%", padding: 15, borderRadius: 16, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)" }}>
+      <div>
+        <div style={{ fontSize: 14, fontWeight: 700, color: "var(--f-ink)" }}>{title}</div>
+        <div style={{ fontSize: 11.5, color: "var(--f-muted)", marginTop: 2, lineHeight: 1.35 }}>{sub}</div>
+      </div>
+      <div style={{ display: "flex", gap: 5, background: "var(--f-elevated)", borderRadius: 12, padding: 4 }}>
+        {options.map((o) => {
+          const active = o.value === value;
+          return (
+            <motion.button
+              key={String(o.value)}
+              whileTap={tap}
+              onClick={() => onPick(o.value)}
+              aria-pressed={active}
+              style={{ flex: 1, padding: "9px 0", borderRadius: 9, border: "none", cursor: "pointer", fontFamily: "inherit", fontSize: 13, fontWeight: 700, background: active ? "var(--f-accent)" : "transparent", color: active ? "var(--f-accent-ink)" : "var(--f-muted)", transition: "background .16s ease, color .16s ease" }}
+            >
+              {o.label}
+            </motion.button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/** Host-selectable base turn clock (seconds). 60s is the default; the time bank
+ *  stacks on top of whichever is chosen. */
+const TURN_CLOCKS = [15, 30, 45, 60];
+
 /** Per-theme mini preview (background + accent ring) for the Appearance cards. */
 const THEME_PREVIEW: Record<ThemeId, { bg: string; ring: string }> = {
   neon: { bg: "radial-gradient(120% 90% at 50% 0%,#0d1a22,#05060a)", ring: "#22d3ee" },
@@ -2072,6 +2322,13 @@ export function Settings({ current, onPick, view, desktop = false }: { current: 
           onToggle={() => lastHand(!(view.lastCall || view.sessionEnded))}
         />
         <ToggleRow title="Auto-deal next hand" sub="Deal the next hand automatically once everyone is ready." on={view.autoDeal} onToggle={() => setAutoDeal(!view.autoDeal)} />
+        <SegRow
+          title="Turn clock"
+          sub="How long each player has to act before their time bank kicks in — then they're auto-checked or folded. Takes effect next turn."
+          options={TURN_CLOCKS.map((s) => ({ value: s, label: `${s}s` }))}
+          value={view.actionSeconds}
+          onPick={(s) => setActionTime(s)}
+        />
       </div>
     ) : null;
 
@@ -2115,7 +2372,7 @@ export function Settings({ current, onPick, view, desktop = false }: { current: 
 
   // Mobile: every section stacked, closed by the top-bar back arrow.
   return (
-    <div style={{ flex: 1, position: "relative", zIndex: 2, overflowY: "auto", padding: "8px 20px 24px", display: "flex", flexDirection: "column", gap: 14 }}>
+    <div style={{ flex: 1, position: "relative", zIndex: 2, overflowY: "auto", padding: "8px 20px calc(24px + env(safe-area-inset-bottom))", display: "flex", flexDirection: "column", gap: 14 }}>
       <div style={{ fontSize: 23, fontWeight: 800, letterSpacing: -0.5, fontFamily: "var(--f-brand-font)", fontStyle: "var(--f-brand-style)", color: "var(--f-brand-color)" }}>Settings</div>
       <SectionLabel>Profile</SectionLabel>
       <ProfileSection />
@@ -2197,6 +2454,41 @@ function StandingRow({ name, net, isYou, boughtIn, chips, top, rank }: { name: s
   );
 }
 
+/** Round each player's net to the nearest whole dollar while keeping the set
+ *  zero-sum: after rounding, nudge the $1 residual onto the seats we rounded the
+ *  hardest (largest-remainder), so the re-derived transfers are whole dollars and
+ *  still balance to zero. `net` is in cents. */
+function roundNetsToWhole(players: { name: string; net: number }[]): { name: string; net: number }[] {
+  const r = players.map((p) => {
+    const whole = Math.round(p.net / 100) * 100;
+    return { name: p.name, net: whole, err: p.net - whole };
+  });
+  const k = r.reduce((a, x) => a + x.net, 0) / 100; // whole-dollars off from zero
+  if (k > 0) [...r].sort((a, b) => a.err - b.err).slice(0, k).forEach((x) => (x.net -= 100));
+  else if (k < 0) [...r].sort((a, b) => b.err - a.err).slice(0, -k).forEach((x) => (x.net += 100));
+  return r.map(({ name, net }) => ({ name, net }));
+}
+
+/** Greedy minimum-transfer settlement from signed nets (cents): match the biggest
+ *  debtor to the biggest creditor until everyone is square. Whole-dollar nets in →
+ *  whole-dollar transfers out (mirrors the server's own settlement shape). */
+function greedySettle(nets: { name: string; net: number }[]): { from: string; to: string; amount: number }[] {
+  const debtors = nets.filter((n) => n.net < 0).map((n) => ({ name: n.name, amt: -n.net })).sort((a, b) => b.amt - a.amt);
+  const creditors = nets.filter((n) => n.net > 0).map((n) => ({ name: n.name, amt: n.net })).sort((a, b) => b.amt - a.amt);
+  const out: { from: string; to: string; amount: number }[] = [];
+  let di = 0;
+  let ci = 0;
+  while (di < debtors.length && ci < creditors.length) {
+    const pay = Math.min(debtors[di].amt, creditors[ci].amt);
+    if (pay > 0) out.push({ from: debtors[di].name, to: creditors[ci].name, amount: pay });
+    debtors[di].amt -= pay;
+    creditors[ci].amt -= pay;
+    if (debtors[di].amt === 0) di++;
+    if (creditors[ci].amt === 0) ci++;
+  }
+  return out;
+}
+
 /**
  * Session settle-up: the minimized "who owes whom" with a local mark-paid toggle,
  * plus (on desktop) the final standings alongside. Read-only view of the server's
@@ -2214,6 +2506,20 @@ export function Settle({ view, onClose, desktop = false }: { view: TableView; on
       return next;
     });
 
+  // "Friendly rounding": re-derive whole-dollar transfers that still balance, so
+  // the off-app Venmo/cash payoff is round numbers. Resets the mark-paid set since
+  // the transfer indices change with the set.
+  const [roundWhole, setRoundWhole] = useState(false);
+  const roundedNets = roundWhole ? roundNetsToWhole(s.players) : null;
+  const activeTransfers = roundedNets ? greedySettle(roundedNets) : s.transfers;
+  // When rounding is on, show the standings at the same rounded nets the transfers
+  // were derived from, so the two columns can't disagree (−$3.40 vs a $3 transfer).
+  const displayPlayers = roundedNets ? s.players.map((p, i) => ({ ...p, net: roundedNets[i].net })) : s.players;
+  const toggleRound = () => {
+    setRoundWhole((v) => !v);
+    setPaid(new Set());
+  };
+
   // Remember your result locally for the lobby's "last session" footer.
   useEffect(() => {
     if (!view.sessionEnded) return;
@@ -2221,9 +2527,9 @@ export function Settle({ view, onClose, desktop = false }: { view: TableView; on
     if (you) saveLastSession(you.net);
   }, [view.sessionEnded, s.players]);
 
-  const settledCount = s.transfers.filter((_, i) => paid.has(i)).length;
-  const remaining = s.transfers.reduce((a, t, i) => (paid.has(i) ? a : a + t.amount), 0);
-  const footerLeft = `${settledCount} of ${s.transfers.length} settled`;
+  const settledCount = activeTransfers.filter((_, i) => paid.has(i)).length;
+  const remaining = activeTransfers.reduce((a, t, i) => (paid.has(i) ? a : a + t.amount), 0);
+  const footerLeft = `${settledCount} of ${activeTransfers.length} settled`;
   const footerRight = remaining === 0 ? "All settled — nice game." : `${usd(remaining)} left to change hands`;
   const meta = `${view.sessionEnded ? "Session ended" : "Session running"} · ${fmtDur(view.serverNow - view.startedTs)} · ${view.handNo} hands`;
   const label: React.CSSProperties = { fontSize: 11, fontWeight: 700, letterSpacing: 1.2, color: "var(--f-faint)" };
@@ -2237,7 +2543,14 @@ export function Settle({ view, onClose, desktop = false }: { view: TableView; on
       <div style={{ padding: 14, borderRadius: 12, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", color: "var(--f-muted)", fontSize: 13, textAlign: "center" }}>All square — nobody owes anyone.</div>
     ) : (
       <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>
-        {s.transfers.map((t, i) => (
+        <motion.button
+          whileTap={tap}
+          onClick={toggleRound}
+          style={{ alignSelf: "flex-start", border: roundWhole ? "none" : "1px solid var(--f-surface-border)", cursor: "pointer", fontFamily: "inherit", fontSize: 11.5, fontWeight: 700, padding: "7px 12px", borderRadius: 999, background: roundWhole ? "var(--f-accent)" : "transparent", color: roundWhole ? "var(--f-accent-ink)" : "var(--f-muted)" }}
+        >
+          {roundWhole ? "✓ Rounded to whole $" : "Round to whole $"}
+        </motion.button>
+        {activeTransfers.map((t, i) => (
           <TransferRow key={i} t={t} paid={paid.has(i)} onToggle={() => togglePaid(i)} />
         ))}
       </div>
@@ -2260,7 +2573,7 @@ export function Settle({ view, onClose, desktop = false }: { view: TableView; on
           <div style={{ display: "flex", gap: 26, width: "100%", maxWidth: 900, marginTop: 24, flex: 1 }}>
             <div style={{ flex: 1, display: "flex", flexDirection: "column", gap: 10 }}>
               <div style={label}>FINAL STANDINGS</div>
-              {s.players.map((p, i) => (
+              {displayPlayers.map((p, i) => (
                 <StandingRow key={i} name={p.name} net={p.net} isYou={p.isYou} />
               ))}
             </div>
@@ -2286,7 +2599,7 @@ export function Settle({ view, onClose, desktop = false }: { view: TableView; on
   }
 
   return (
-    <div style={{ flex: 1, position: "relative", zIndex: 2, padding: "8px 20px 24px", overflowY: "auto", display: "flex", flexDirection: "column", gap: 16 }}>
+    <div style={{ flex: 1, position: "relative", zIndex: 2, padding: "8px 20px calc(24px + env(safe-area-inset-bottom))", overflowY: "auto", display: "flex", flexDirection: "column", gap: 16 }}>
       <div>
         <div style={{ fontSize: 22, fontWeight: 800, letterSpacing: -0.4 }}>Settle up</div>
         <div style={{ fontSize: 12.5, color: "var(--f-muted)", marginTop: 3 }}>{meta}</div>
@@ -2358,7 +2671,7 @@ export function SessionSummary({ view, onSettle, desktop = false }: { view: Tabl
   }
 
   return (
-    <div style={{ flex: 1, position: "relative", zIndex: 2, padding: "8px 20px 24px", overflowY: "auto", display: "flex", flexDirection: "column", gap: 16 }}>
+    <div style={{ flex: 1, position: "relative", zIndex: 2, padding: "8px 20px calc(24px + env(safe-area-inset-bottom))", overflowY: "auto", display: "flex", flexDirection: "column", gap: 16 }}>
       <div style={{ fontSize: 22, fontWeight: 800, letterSpacing: -0.4 }}>Session summary</div>
       {stats}
       <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: 1.2, color: "var(--f-faint)" }}>STANDINGS</div>
@@ -2503,7 +2816,7 @@ export function HostControls({ view, desktop = false, onSettle }: { view: TableV
     );
   }
   return (
-    <div style={{ flex: 1, position: "relative", zIndex: 2, padding: "8px 20px 24px", overflowY: "auto", display: "flex", flexDirection: "column", gap: 16 }}>
+    <div style={{ flex: 1, position: "relative", zIndex: 2, padding: "8px 20px calc(24px + env(safe-area-inset-bottom))", overflowY: "auto", display: "flex", flexDirection: "column", gap: 16 }}>
       <div style={{ fontSize: 19, fontWeight: 800, letterSpacing: -0.3 }}>Host controls</div>
       <HostControlsBody view={view} onSettle={onSettle} />
     </div>
@@ -2562,7 +2875,7 @@ export function TableChat({ view, desktop = false }: { view: TableView; desktop?
         whileTap={tap}
         onClick={() => setOpen((o) => !o)}
         aria-label="Table chat"
-        style={{ position: "absolute", top: 58, right: 14, zIndex: 7, width: 40, height: 40, borderRadius: 99, background: open ? "var(--f-accent)" : "var(--f-surface)", border: open ? "none" : "1px solid var(--f-surface-border)", color: open ? "var(--f-accent-ink)" : "var(--f-ink)", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 17, boxShadow: "0 4px 14px rgba(0,0,0,.35)" }}
+        style={{ position: "absolute", top: "calc(58px + env(safe-area-inset-top))", right: 14, zIndex: 7, width: 40, height: 40, borderRadius: 99, background: open ? "var(--f-accent)" : "var(--f-surface)", border: open ? "none" : "1px solid var(--f-surface-border)", color: open ? "var(--f-accent-ink)" : "var(--f-ink)", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 17, boxShadow: "0 4px 14px rgba(0,0,0,.35)" }}
       >
         💬
         {unread > 0 && (
@@ -2642,12 +2955,12 @@ function DockWrap({ children }: { children: React.ReactNode }) {
         zIndex: 3,
         // Safe-area: in the installed PWA the action row must clear the iPhone
         // home-indicator swipe zone (mis-taps on Fold/Call are unforgivable).
-        padding: "14px 16px calc(24px + env(safe-area-inset-bottom))",
+        padding: "11px 16px calc(20px + env(safe-area-inset-bottom))",
         // A stable floor: the common in-hand states (waiting row ↔ action row ↔
         // compact award line) must render at the SAME height — the felt above is
         // %-positioned, so any dock height change shifts every seat/pot/chip.
-        // 90px = 14 top pad + 48 action row + 24 bottom pad + button borders.
-        minHeight: "calc(90px + env(safe-area-inset-bottom))",
+        // 73px = 11 top pad + 42 action row + 20 bottom pad + button borders.
+        minHeight: "calc(73px + env(safe-area-inset-bottom))",
         background: "var(--f-dock-fade)",
       }}
     >
@@ -2666,8 +2979,8 @@ export function PrimaryBtn({ label, onClick, grow, disabled, pill }: { label: st
       disabled={disabled}
       style={
         pill
-          ? { display: "block", width: "fit-content", margin: "0 auto", padding: "15px 48px", borderRadius: 999, background: "var(--f-primary)", color: "var(--f-primary-ink)", border: "none", fontSize: 15, fontWeight: 700, letterSpacing: 0.2, cursor: disabled ? "default" : "pointer", boxShadow: "var(--f-primary-shadow)", opacity: disabled ? 0.5 : 1, transition: "opacity .18s ease" }
-          : { width: grow ? undefined : "100%", flex: grow ? 1.2 : undefined, padding: "14px 0", borderRadius: 14, background: "var(--f-primary)", color: "var(--f-primary-ink)", border: "none", fontSize: 15, fontWeight: 700, cursor: disabled ? "default" : "pointer", boxShadow: "var(--f-primary-shadow)", opacity: disabled ? 0.5 : 1, transition: "opacity .18s ease" }
+          ? { display: "block", width: "fit-content", margin: "0 auto", padding: "12px 44px", borderRadius: 999, background: "var(--f-primary)", color: "var(--f-primary-ink)", border: "none", fontSize: 15, fontWeight: 700, letterSpacing: 0.2, cursor: disabled ? "default" : "pointer", boxShadow: "var(--f-primary-shadow)", opacity: disabled ? 0.5 : 1, transition: "opacity .18s ease" }
+          : { width: grow ? undefined : "100%", flex: grow ? 1.2 : undefined, padding: "11px 0", borderRadius: 14, background: "var(--f-primary)", color: "var(--f-primary-ink)", border: "none", fontSize: 15, fontWeight: 700, cursor: disabled ? "default" : "pointer", boxShadow: "var(--f-primary-shadow)", opacity: disabled ? 0.5 : 1, transition: "opacity .18s ease" }
       }
     >
       {label}
@@ -2675,9 +2988,19 @@ export function PrimaryBtn({ label, onClick, grow, disabled, pill }: { label: st
   );
 }
 
-function SecondaryBtn({ label, onClick }: { label: string; onClick: () => void }) {
+/** Action-dock button. `tone` colour-codes the choice so a free Check is never
+ *  confused with a costly Call: safe=green (Check), warn=amber (Call), danger=muted
+ *  red (Fold), neutral=plain surface. */
+function SecondaryBtn({ label, onClick, tone = "neutral" }: { label: string; onClick: () => void; tone?: "neutral" | "safe" | "warn" | "danger" }) {
+  const c = tone === "safe" ? "var(--f-up)" : tone === "warn" ? "var(--f-warn)" : tone === "danger" ? "var(--f-danger)" : null;
+  // Text mixes the tone toward the theme's ink (30%) so the label stays legible on
+  // BOTH a dark dock (ink is light → text brightens) and the light theme's near-white
+  // tint (ink is dark → text darkens), while 70% keeps the hue for the colour cue.
+  const style: React.CSSProperties = c
+    ? { flex: 1, padding: "11px 0", borderRadius: 13, background: `color-mix(in srgb, ${c} 16%, transparent)`, border: `1px solid color-mix(in srgb, ${c} 52%, transparent)`, color: `color-mix(in srgb, ${c} 70%, var(--f-ink))`, fontSize: 14, fontWeight: 700, cursor: "pointer" }
+    : { flex: 1, padding: "11px 0", borderRadius: 13, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", color: "var(--f-ink)", fontSize: 14, fontWeight: 600, cursor: "pointer" };
   return (
-    <motion.button whileTap={tap} onClick={onClick} style={{ flex: 1, padding: "14px 0", borderRadius: 13, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", color: "var(--f-ink)", fontSize: 14, fontWeight: 600, cursor: "pointer" }}>
+    <motion.button whileTap={tap} onClick={onClick} style={style}>
       {label}
     </motion.button>
   );

@@ -132,7 +132,9 @@ export class Table {
 
   constructor(id: string, config: TableConfig, clock: Clock = realClock) {
     this.id = id;
-    this.config = config;
+    // Own a copy — the table mutates its config in place (e.g. setActionTime), so
+    // it must never alias the caller's object (or a config shared across tables).
+    this.config = { ...config };
     this.clock = clock;
     this.startedTs = clock.now();
     this.lastActivityTs = clock.now();
@@ -369,6 +371,20 @@ export class Table {
     this.autoDeal = on;
     if (on) this.scheduleAutoDealIfEnabled();
     else this.cancelAutoDeal();
+    this.touch();
+  }
+
+  /**
+   * Host sets the base turn clock — how many seconds each player gets to act
+   * before their time bank kicks in. Deliberately does NOT re-arm the current
+   * actor: config changes queue for the next turn, so we never shorten (or reset)
+   * the clock of someone who's already deciding. Persisted with the config, so a
+   * host's choice survives a reboot.
+   */
+  setActionTime(byUserId: string, seconds: number): void {
+    if (!this.isHost(byUserId)) throw new Error("only the host can change the turn clock");
+    const clamped = Math.max(10, Math.min(120, Math.round(seconds)));
+    this.config.actionMs = clamped * 1000;
     this.touch();
   }
 
@@ -856,6 +872,7 @@ export class Table {
       sessionEnded: this.sessionEnded(),
       autoDeal: this.autoDeal,
       paused: this.paused,
+      actionSeconds: Math.round(this.config.actionMs / 1000),
       startedTs: this.startedTs,
       biggestPot: n(this.biggestPot),
       seats,

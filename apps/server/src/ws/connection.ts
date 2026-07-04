@@ -258,6 +258,12 @@ export function registerGame(app: FastifyInstance, registry: TableRegistry, auth
           return broadcast(tableId);
         }
 
+        case "setActionTime": {
+          const { tableId, userId } = requireTable();
+          registry.get(tableId)!.setActionTime(userId, msg.seconds);
+          return broadcast(tableId);
+        }
+
         case "deleteTable": {
           // `tableId` targets a table from the lobby; otherwise close the one you're at.
           if (!conn.userId) throw new Error("who are you?");

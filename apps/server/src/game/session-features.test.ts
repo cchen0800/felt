@@ -167,6 +167,45 @@ describe("pause", () => {
   });
 });
 
+describe("turn clock", () => {
+  it("is host-only and exposed in the view (seconds)", () => {
+    const t = seat2(new ManualClock());
+    expect(t.viewFor("u0").actionSeconds).toBe(20); // cfg base = 20_000ms
+    expect(() => t.setActionTime("u1", 45)).toThrow();
+    t.setActionTime("u0", 45);
+    expect(t.viewFor("u0").actionSeconds).toBe(45);
+  });
+
+  it("applies on the next turn, never yanking the clock mid-decision", () => {
+    const clock = new ManualClock();
+    const t = seat3(clock);
+    t.startHand("u0", deckWith([]));
+    // The actor already on the clock: 20s base + 30s bank, armed at t=0.
+    expect(t.viewFor("u0").deadlineTs).toBe(50_000);
+    t.setActionTime("u0", 30); // must NOT re-arm the current actor
+    expect(t.viewFor("u0").deadlineTs).toBe(50_000); // unchanged mid-decision
+    t.act("u" + t.hand!.toAct, { kind: "call" }); // hand off to the next actor
+    // Next actor arms at t=0 with the new base: 30s + 30s bank.
+    expect(t.viewFor("u0").deadlineTs).toBe(60_000);
+  });
+
+  it("clamps out-of-range values (defense in depth past the wire schema)", () => {
+    const t = seat2(new ManualClock());
+    t.setActionTime("u0", 3); // below the 10s floor
+    expect(t.viewFor("u0").actionSeconds).toBe(10);
+    t.setActionTime("u0", 999); // above the 120s ceiling
+    expect(t.viewFor("u0").actionSeconds).toBe(120);
+  });
+
+  it("round-trips through a snapshot", () => {
+    const clock = new ManualClock();
+    const t = seat2(clock);
+    t.setActionTime("u0", 45);
+    const restored = Table.restore(t.snapshot(), clock);
+    expect(restored.viewFor("u0").actionSeconds).toBe(45);
+  });
+});
+
 describe("session summary stats", () => {
   it("tracks the biggest pot across the session", () => {
     const clock = new ManualClock();

@@ -251,7 +251,12 @@ export function joinTable(tableId: string, watch = false) {
 export const sit = (seatNo: number, buyIn: number) => send({ t: "sit", seatNo, buyIn });
 export const sendChat = (text: string) => send({ t: "chat", text });
 export const topUp = (amount: number) => send({ t: "topUp", amount });
-export const leave = () => send({ t: "leave" });
+// Leaving the table drops you back to the lobby, not the buy-in/seat-picker
+// screen (which is where a seatless view would otherwise land you).
+export const leave = () => {
+  send({ t: "leave" });
+  enterLobby();
+};
 export const startHand = () => send({ t: "startHand" });
 
 /**
@@ -333,4 +338,5 @@ export const removeBot = (seatNo: number) => send({ t: "removeBot", seatNo });
 export const deleteTable = (tableId?: string) => send({ t: "deleteTable", ...(tableId ? { tableId } : {}) });
 export const lastHand = (on: boolean) => send({ t: "lastHand", on });
 export const setAutoDeal = (on: boolean) => send({ t: "setAutoDeal", on });
+export const setActionTime = (seconds: number) => send({ t: "setActionTime", seconds });
 export const setPaused = (on: boolean) => send({ t: "setPaused", on });
