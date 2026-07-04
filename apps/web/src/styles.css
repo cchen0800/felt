@@ -54,14 +54,16 @@ button {
   display: flex;
   flex-direction: column;
 }
-/* The dock becomes a full-width bottom action bar on desktop. */
+/* The dock becomes a full-width bottom action bar on desktop — transparent and
+   borderless so it reads as part of the table, its buttons spread wide across the
+   bottom instead of a narrow centred cluster. */
 @media (min-width: 900px) {
   .felt-dock {
-    border-top: 1px solid var(--f-surface-border);
-    padding: 18px 24px calc(20px + env(safe-area-inset-bottom));
+    padding: 14px 32px calc(16px + env(safe-area-inset-bottom));
   }
   .felt-dock > * {
-    max-width: 640px;
+    max-width: 880px;
+    width: 100%;
     margin: 0 auto;
   }
 }

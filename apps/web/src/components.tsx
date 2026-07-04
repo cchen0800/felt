@@ -941,7 +941,7 @@ export function OvalTable({ view, desktop = false }: { view: TableView; desktop?
  * the table. Only rendered between hands — the server rejects both mid-hand.
  * A busted player (stack 0) uses this to buy back in.
  */
-function SeatControls({ view, desktop = false }: { view: TableView; desktop?: boolean }) {
+function SeatControls({ view, desktop = false, compact = false }: { view: TableView; desktop?: boolean; compact?: boolean }) {
   const you = view.seats.find((s) => s.isYou);
   const [rebuy, setRebuy] = useState(false);
   if (view.youSeat === null || !you) return null;
@@ -949,7 +949,8 @@ function SeatControls({ view, desktop = false }: { view: TableView; desktop?: bo
   const box: React.CSSProperties = { background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 12, color: "var(--f-ink)", padding: "10px 18px", fontSize: 13, fontWeight: 600, cursor: "pointer" };
   return (
     <>
-      <div style={{ display: "flex", gap: 8, marginTop: 12, justifyContent: "center", alignItems: "center" }}>
+      {/* `compact` drops the top margin so these sit inline in the desktop dock's single row. */}
+      <div style={{ display: "flex", gap: 8, marginTop: compact ? 0 : 12, justifyContent: "center", alignItems: "center" }}>
         <motion.button whileTap={tap} onClick={() => setRebuy(true)} style={{ ...box, fontWeight: 700, color: busted ? "var(--f-accent)" : "var(--f-ink)", borderColor: busted ? "var(--f-accent)" : "var(--f-surface-border)" }}>
           {busted ? "Rebuy" : "Add chips"}
         </motion.button>
@@ -1032,6 +1033,37 @@ export function Dock({ view, onSettle, onSummary, desktop = false }: { view: Tab
           .join("   ·   ")
       : "Hand complete";
     const hostName = view.seats.find((s) => s.isHost)?.name;
+    // The between-hands action: deal / see-results, or a passive "waiting…" note.
+    const betweenAction = view.sessionEnded ? (
+      <PrimaryBtn pill label="See results →" onClick={() => onSummary?.()} />
+    ) : view.isHost ? (
+      dealable ? (
+        <PrimaryBtn pill label={view.lastCall ? "Deal last hand" : "Deal next hand"} onClick={() => startHand()} />
+      ) : (
+        <span style={{ fontSize: 13, color: "var(--f-faint)" }}>Need 2 players with chips to deal.</span>
+      )
+    ) : (
+      <span style={{ fontSize: 13, color: "var(--f-faint)" }}>{view.autoDeal ? "Next hand starting…" : `Waiting for ${hostName ?? "the host"} to deal…`}</span>
+    );
+    // Desktop: one centred row (winner note · action · seat controls) at the dock's
+    // fixed height, so nothing stacks and the felt never shifts between hands.
+    if (desktop) {
+      return (
+        <DockWrap desktop>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 22, width: "100%" }}>
+            <motion.span initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={snappy} style={{ fontSize: 14, fontWeight: 600, color: "var(--f-muted)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: 340 }}>
+              {winLabel}
+            </motion.span>
+            {awardSettled && (
+              <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={smooth} style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                {betweenAction}
+                <SeatControls view={view} desktop compact />
+              </motion.div>
+            )}
+          </div>
+        </DockWrap>
+      );
+    }
     return (
       <DockWrap>
         <motion.div initial={{ opacity: 0, scale: 0.9, y: 6 }} animate={{ opacity: 1, scale: 1, y: 0 }} transition={snappy} style={{ textAlign: "center", fontSize: 14, color: "var(--f-muted)", marginBottom: 12 }}>
@@ -1069,6 +1101,43 @@ export function Dock({ view, onSettle, onSummary, desktop = false }: { view: Tab
     // disengage — the armed action fires itself the moment their turn opens
     // (socket.ts onRealView), turning dead waiting time into set-and-forget.
     const canPreselect = view.phase === "playing" && me?.status === "active";
+    const waitingText = view.phase === "playing" ? "Waiting for other players…" : "Waiting to start…";
+    const preselectBtn = canPreselect && (
+      <motion.button
+        whileTap={tap}
+        onClick={() => setStore({ preselect: preselect === "checkfold" ? null : "checkfold" })}
+        style={{
+          padding: "8px 16px",
+          borderRadius: 99,
+          fontSize: 12,
+          fontWeight: 700,
+          whiteSpace: "nowrap",
+          background: preselect === "checkfold" ? "var(--f-primary)" : "transparent",
+          color: preselect === "checkfold" ? "var(--f-primary-ink)" : "var(--f-muted)",
+          border: preselect === "checkfold" ? "none" : "1px solid var(--f-surface-border)",
+          cursor: "pointer",
+        }}
+      >
+        {preselect === "checkfold" ? "✓ Check/Fold" : "Check/Fold"}
+      </motion.button>
+    );
+    const dealBtn = view.phase === "waiting" && view.isHost && view.seats.length >= 2 && !view.sessionEnded && (
+      <PrimaryBtn pill label={view.lastCall ? "Deal last hand" : "Deal"} onClick={() => startHand()} />
+    );
+    // Desktop: one centred row at the dock's fixed height (no stacking → no felt shift).
+    if (desktop) {
+      return (
+        <DockWrap desktop>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 18, width: "100%" }}>
+            {view.lastCall && <span style={{ fontSize: 11, fontWeight: 700, letterSpacing: 0.8, color: "var(--f-accent)" }}>· LAST HAND ·</span>}
+            <span style={{ fontSize: 13, color: "var(--f-faint)" }}>{waitingText}</span>
+            {preselectBtn}
+            {dealBtn}
+            {view.phase === "waiting" && <SeatControls view={view} desktop compact />}
+          </div>
+        </DockWrap>
+      );
+    }
     return (
       <DockWrap>
         {view.lastCall && (
@@ -1077,34 +1146,10 @@ export function Dock({ view, onSettle, onSummary, desktop = false }: { view: Tab
         {/* One row, same height as the action row — the waiting ↔ my-turn dock swap
             must not change the dock's height (the felt above reflows if it does). */}
         <div style={{ display: "flex", alignItems: "center", justifyContent: canPreselect ? "space-between" : "center", gap: 10, minHeight: 48, padding: "0 2px" }}>
-          <span style={{ fontSize: 13, color: "var(--f-faint)" }}>
-            {view.phase === "playing" ? "Waiting for other players…" : "Waiting to start…"}
-          </span>
-          {canPreselect && (
-            <motion.button
-              whileTap={tap}
-              onClick={() => setStore({ preselect: preselect === "checkfold" ? null : "checkfold" })}
-              style={{
-                padding: "8px 16px",
-                borderRadius: 99,
-                fontSize: 12,
-                fontWeight: 700,
-                whiteSpace: "nowrap",
-                background: preselect === "checkfold" ? "var(--f-primary)" : "transparent",
-                color: preselect === "checkfold" ? "var(--f-primary-ink)" : "var(--f-muted)",
-                border: preselect === "checkfold" ? "none" : "1px solid var(--f-surface-border)",
-                cursor: "pointer",
-              }}
-            >
-              {preselect === "checkfold" ? "✓ Check/Fold" : "Check/Fold"}
-            </motion.button>
-          )}
+          <span style={{ fontSize: 13, color: "var(--f-faint)" }}>{waitingText}</span>
+          {preselectBtn}
         </div>
-        {view.phase === "waiting" && view.isHost && view.seats.length >= 2 && !view.sessionEnded && (
-          <div style={{ marginTop: 8 }}>
-            <PrimaryBtn pill label={view.lastCall ? "Deal last hand" : "Deal"} onClick={() => startHand()} />
-          </div>
-        )}
+        {dealBtn && <div style={{ marginTop: 8 }}>{dealBtn}</div>}
         {/* Rebuy / leave are only safe between hands (server blocks them mid-hand). */}
         {view.phase === "waiting" && <SeatControls view={view} desktop={desktop} />}
       </DockWrap>
@@ -1119,7 +1164,7 @@ export function Dock({ view, onSettle, onSummary, desktop = false }: { view: Tab
   };
 
   return (
-    <DockWrap>
+    <DockWrap desktop={desktop}>
       {/* The bet display pops up ABOVE the action row (anchored popover) rather than
           swapping the whole dock to a separate screen — the Fold/Call row never moves. */}
       <AnimatePresence>
@@ -2973,14 +3018,17 @@ export function HostControls({ view, desktop = false, onSettle }: { view: TableV
 const REACTIONS = ["👍", "❤️", "😂", "😮", "🔥", "😭", "🙌", "🤡"];
 
 /**
- * The chat/emoji composer — a floating trigger (top-right) opening a compact popover:
- * a row of one-tap emoji reactions plus a short text field. There's no message list
- * anymore; every post pops as a transient bubble from the sender's own pod on the table
- * (see useSeatBubbles / SeatBubble). Posts ride the normal view broadcast (view.chat).
+ * The chat/emoji composer — a floating trigger at the BOTTOM-right (above the action
+ * bar) opening a compact popover that unfurls upward: a grid of one-tap emoji reactions
+ * plus a short text field. There's no message list — every post pops as a transient
+ * bubble from the sender's own pod (see useSeatBubbles / SeatBubble). Posts ride the
+ * normal view broadcast (view.chat). Hidden while the bet-sizing tray is open so it
+ * never sits over it.
  */
-export function TableChat() {
+export function TableChat({ desktop = false }: { desktop?: boolean }) {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
+  const betTray = useStore((s) => s.betTray);
 
   const sendText = () => {
     const t = text.trim();
@@ -2994,13 +3042,17 @@ export function TableChat() {
     setOpen(false);
   };
 
+  const right = desktop ? 24 : 14;
+  const btnBottom = desktop ? 124 : "calc(94px + env(safe-area-inset-bottom))";
+  const popBottom = desktop ? 176 : "calc(146px + env(safe-area-inset-bottom))";
+
   return (
-    <>
+    <motion.div animate={{ opacity: betTray ? 0 : 1 }} transition={quick} style={{ pointerEvents: betTray ? "none" : "auto" }}>
       <motion.button
         whileTap={tap}
         onClick={() => setOpen((o) => !o)}
         aria-label="Chat and reactions"
-        style={{ position: "absolute", top: "calc(58px + env(safe-area-inset-top))", right: 14, zIndex: 7, width: 40, height: 40, borderRadius: 99, background: open ? "var(--f-accent)" : "var(--f-surface)", border: open ? "none" : "1px solid var(--f-surface-border)", color: open ? "var(--f-accent-ink)" : "var(--f-ink)", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 17, boxShadow: "0 4px 14px rgba(0,0,0,.35)" }}
+        style={{ position: "absolute", bottom: btnBottom, right, zIndex: 7, width: 44, height: 44, borderRadius: 99, background: open ? "var(--f-accent)" : "var(--f-surface)", border: open ? "none" : "1px solid var(--f-surface-border)", color: open ? "var(--f-accent-ink)" : "var(--f-ink)", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", fontSize: 18, boxShadow: "0 4px 14px rgba(0,0,0,.35)" }}
       >
         💬
       </motion.button>
@@ -3010,11 +3062,11 @@ export function TableChat() {
           <>
             <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={() => setOpen(false)} style={{ position: "absolute", inset: 0, zIndex: 8 }} />
             <motion.div
-              initial={{ opacity: 0, scale: 0.9, y: -8 }}
+              initial={{ opacity: 0, scale: 0.9, y: 8 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
-              exit={{ opacity: 0, scale: 0.9, y: -8 }}
+              exit={{ opacity: 0, scale: 0.9, y: 8 }}
               transition={snappy}
-              style={{ position: "absolute", top: "calc(104px + env(safe-area-inset-top))", right: 14, zIndex: 9, transformOrigin: "top right", width: 264, background: "var(--f-elevated)", border: "1px solid var(--f-surface-border)", borderRadius: 16, boxShadow: "0 18px 46px rgba(0,0,0,.5)", padding: 12, display: "flex", flexDirection: "column", gap: 10 }}
+              style={{ position: "absolute", bottom: popBottom, right, zIndex: 9, transformOrigin: "bottom right", width: 264, background: "var(--f-elevated)", border: "1px solid var(--f-surface-border)", borderRadius: 16, boxShadow: "0 18px 46px rgba(0,0,0,.5)", padding: 12, display: "flex", flexDirection: "column", gap: 10 }}
             >
               <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 6 }}>
                 {REACTIONS.map((e) => (
@@ -3041,13 +3093,13 @@ export function TableChat() {
           </>
         )}
       </AnimatePresence>
-    </>
+    </motion.div>
   );
 }
 
 // ---------------- primitives ----------------
 
-function DockWrap({ children }: { children: React.ReactNode }) {
+function DockWrap({ children, desktop = false }: { children: React.ReactNode; desktop?: boolean }) {
   return (
     <motion.div
       className="felt-dock"
@@ -3057,15 +3109,17 @@ function DockWrap({ children }: { children: React.ReactNode }) {
       style={{
         position: "relative",
         zIndex: 3,
+        boxSizing: "border-box",
         // Safe-area: in the installed PWA the action row must clear the iPhone
         // home-indicator swipe zone (mis-taps on Fold/Call are unforgivable).
-        padding: "11px 16px calc(20px + env(safe-area-inset-bottom))",
-        // A stable floor: the common in-hand states (waiting row ↔ action row ↔
-        // compact award line) must render at the SAME height — the felt above is
-        // %-positioned, so any dock height change shifts every seat/pot/chip.
-        // 73px = 11 top pad + 42 action row + 20 bottom pad + button borders.
-        minHeight: "calc(73px + env(safe-area-inset-bottom))",
-        background: "var(--f-dock-fade)",
+        padding: desktop ? undefined : "11px 16px calc(20px + env(safe-area-inset-bottom))",
+        // Desktop: a FIXED-height bar (content vertically centred) so the %-positioned
+        // felt above never reflows between rounds — every state is one row of the same
+        // height, and the bar blends into the table (no dark fade band). Mobile keeps a
+        // min-height floor for the common in-hand states.
+        ...(desktop
+          ? { height: "calc(112px + env(safe-area-inset-bottom))", display: "flex", flexDirection: "column", justifyContent: "center", background: "transparent" }
+          : { minHeight: "calc(73px + env(safe-area-inset-bottom))", background: "var(--f-dock-fade)" }),
       }}
     >
       {children}
