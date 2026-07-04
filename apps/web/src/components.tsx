@@ -551,7 +551,7 @@ export function SeatPod({ s, deadlineTs, serverNow, won, dealIndex = 0, desktop 
         )}
       </div>
       {s.handRank && (
-        <div style={{ fontSize: 8.5, fontWeight: 800, letterSpacing: 0.4, textTransform: "uppercase", color: winner ? "var(--f-accent)" : "var(--f-muted)", marginTop: 1, maxWidth: 72, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+        <div style={{ fontSize: desktop ? 9 : 8.5, fontWeight: 800, letterSpacing: 0.4, textTransform: "uppercase", color: winner ? "var(--f-accent)" : "var(--f-muted)", marginTop: 1, maxWidth: desktop ? 100 : 72, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
           {s.handRank}
         </div>
       )}
@@ -1517,14 +1517,16 @@ export function SeatPicker({ view, desktop = false }: { view: TableView; desktop
       <div style={{ flex: 1, position: "relative", zIndex: 2, display: "flex", flexDirection: "column" }}>
         <OvalTable view={view} desktop />
         <div style={{ position: "absolute", inset: 0, background: "rgba(0,0,0,.5)", zIndex: 3 }} />
-        <motion.div
-          initial={{ opacity: 0, y: 12, scale: 0.98 }}
-          animate={{ opacity: 1, y: 0, scale: 1 }}
-          transition={snappy}
-          style={{ position: "absolute", top: "50%", left: "50%", transform: "translate(-50%,-50%)", width: 430, maxWidth: "calc(100% - 32px)", zIndex: 4, background: "var(--f-elevated)", border: "1px solid var(--f-surface-border)", borderRadius: 22, padding: "28px 30px", display: "flex", flexDirection: "column", gap: 17, boxShadow: "0 30px 70px rgba(0,0,0,.5)" }}
-        >
-          <BuyInPanel view={view} mode="sit" />
-        </motion.div>
+        <div style={{ position: "absolute", inset: 0, zIndex: 4, display: "flex", alignItems: "center", justifyContent: "center", pointerEvents: "none" }}>
+          <motion.div
+            initial={{ opacity: 0, y: 12, scale: 0.98 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            transition={snappy}
+            style={{ width: 430, maxWidth: "calc(100% - 32px)", pointerEvents: "auto", background: "var(--f-elevated)", border: "1px solid var(--f-surface-border)", borderRadius: 22, padding: "28px 30px", display: "flex", flexDirection: "column", gap: 17, boxShadow: "0 30px 70px rgba(0,0,0,.5)" }}
+          >
+            <BuyInPanel view={view} mode="sit" />
+          </motion.div>
+        </div>
       </div>
     );
   }
@@ -2805,7 +2807,7 @@ export function HostControls({ view, desktop = false, onSettle }: { view: TableV
   if (desktop) {
     return (
       <div style={{ flex: 1, position: "relative", zIndex: 2, display: "flex", minHeight: 0 }}>
-        <div style={{ flex: 1, position: "relative" }}>
+        <div style={{ flex: 1, position: "relative", display: "flex", flexDirection: "column", minHeight: 0 }}>
           <OvalTable view={view} desktop />
         </div>
         <div style={{ width: 320, flexShrink: 0, background: "var(--f-elevated)", borderLeft: "1px solid var(--f-surface-border)", padding: 19, display: "flex", flexDirection: "column", gap: 12, overflowY: "auto" }}>
