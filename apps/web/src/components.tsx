@@ -3,10 +3,11 @@ import { AnimatePresence, animate, motion, useAnimationControls, useMotionValue,
 import { BOT_STYLE_META, type BotStyle, type LobbyTableView, type SeatView, type TableView } from "@kig/protocol";
 import { act, addBot, bombNext, createTable, deleteTable, joinTable, lastHand, leave, removeBot, runItChoice, sendChat, setActionTime, setAutoDeal, setPaused, setRunItTwice, setStraddle, sit, startHand, straddle, topUp } from "./socket";
 import { claimUsername, logout, uploadAvatar } from "./api";
-import { PlaceholderAvatar } from "./avatars";
+import { botEmojiFor, PlaceholderAvatar } from "./avatars";
 import { useStore } from "./store";
 import { betTrayRowV, betTrayV, dockV, ease, itemV, quick, smooth, snappy, soft, staggerV, tap } from "./motion";
 import { THEMES, type ThemeId } from "./themes";
+import type { LayoutPref } from "./layout";
 
 const SUIT: Record<string, string> = { c: "♣", d: "♦", h: "♥", s: "♠" };
 type CardSize = "sm" | "md" | "ml" | "lg";
@@ -2619,6 +2620,10 @@ const THEME_PREVIEW: Record<ThemeId, { bg: string; ring: string }> = {
   neon: { bg: "radial-gradient(120% 90% at 50% 0%,#0d1a22,#05060a)", ring: "#22d3ee" },
   luxe: { bg: "radial-gradient(120% 90% at 50% 20%,#15543f,#061a12)", ring: "#e6c667" },
   clean: { bg: "#f3f3f0", ring: "#4f46e5" },
+  claret: { bg: "radial-gradient(120% 90% at 50% 20%,#4a1420,#12060a)", ring: "#c68a3f" },
+  dusk: { bg: "radial-gradient(120% 90% at 50% 8%,#3a1546,#0c0716)", ring: "#ff8a4c" },
+  terminal: { bg: "radial-gradient(120% 90% at 50% 0%,#04140a,#000000)", ring: "#34e78c" },
+  sandstone: { bg: "#f4ecdb", ring: "#c1663a" },
 };
 
 /** One theme as a preview card (swatch + name + check) for the Appearance grid. */
@@ -2642,7 +2647,7 @@ function ThemeCard({ id, active, onPick }: { id: ThemeId; active: boolean; onPic
   );
 }
 
-export function Settings({ current, onPick, view, desktop = false }: { current: ThemeId; onPick: (id: ThemeId) => void; view?: TableView | null; desktop?: boolean }) {
+export function Settings({ current, onPick, layout, onPickLayout, view, desktop = false }: { current: ThemeId; onPick: (id: ThemeId) => void; layout: LayoutPref; onPickLayout: (v: LayoutPref) => void; view?: TableView | null; desktop?: boolean }) {
   // "Table" tab only exists while seated at a table you host; if it's hidden the
   // tab state can still read "table" (host left / table closed), so fall back.
   const isHost = !!view?.isHost && !!view;
@@ -2655,6 +2660,23 @@ export function Settings({ current, onPick, view, desktop = false }: { current: 
         <ThemeCard key={id} id={id} active={current === id} onPick={() => onPick(id)} />
       ))}
     </div>
+  );
+
+  // Standard = the full casino stadium table; Simplified = the compact portrait
+  // oval. Auto picks by screen size (the old behaviour). Applies live on every
+  // device — a phone can run the big table, a laptop the tidy oval.
+  const layoutRow = (
+    <SegRow
+      title="Table layout"
+      sub="Standard is the full casino table; Simplified is the compact oval. Auto picks by screen size."
+      options={[
+        { value: "auto", label: "Auto" },
+        { value: "standard", label: "Standard" },
+        { value: "simplified", label: "Simplified" },
+      ]}
+      value={layout}
+      onPick={onPickLayout}
+    />
   );
 
   // Session-level host toggles. "Ending" covers both the announced-last-hand and
@@ -2728,8 +2750,9 @@ export function Settings({ current, onPick, view, desktop = false }: { current: 
                 </div>
               )}
               {effTab === "appearance" && (
-                <div>
-                  <div style={{ fontSize: 12.5, color: "var(--f-muted)", marginBottom: 14 }}>Pick the look of your table. Applies instantly.</div>
+                <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+                  <div style={{ fontSize: 12.5, color: "var(--f-muted)", marginBottom: -2 }}>Pick the look of your table. Applies instantly.</div>
+                  {layoutRow}
                   {themeGrid}
                 </div>
               )}
@@ -2753,6 +2776,7 @@ export function Settings({ current, onPick, view, desktop = false }: { current: 
         </>
       )}
       <SectionLabel>Appearance</SectionLabel>
+      {layoutRow}
       {themeGrid}
       <div style={{ marginTop: 6 }}>
         <SignOutButton />

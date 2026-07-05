@@ -1,6 +1,6 @@
 @import "tailwindcss";
 
-@import url("https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@500;600&family=Playfair+Display:ital,wght@0,600;0,700;1,600;1,700&display=swap");
+@import url("https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@500;600&family=Playfair+Display:ital,wght@0,600;0,700;1,600;1,700&family=Cormorant+Garamond:ital,wght@0,600;0,700;1,600;1,700&family=Space+Grotesk:wght@500;600;700&family=Righteous&family=JetBrains+Mono:wght@500;600;700&display=swap");
 
 :root {
   color-scheme: dark;
@@ -9,7 +9,13 @@
 html,
 body,
 #root {
+  /* iOS Safari fills the glass behind the floating toolbar with `height: 100%`
+     (large viewport) but our frames use `100dvh` (dynamic — above the toolbar),
+     so the frame pinned to the top and left a dead strip at the bottom. Pin every
+     level to the same dynamic-viewport height so the table fills edge to edge.
+     The `100%` line is the fallback for browsers without `dvh`. */
   height: 100%;
+  height: 100dvh;
 }
 
 body {
@@ -54,18 +60,18 @@ button {
   display: flex;
   flex-direction: column;
 }
-/* The dock becomes a full-width bottom action bar on desktop — transparent and
-   borderless so it reads as part of the table, its buttons spread wide across the
-   bottom instead of a narrow centred cluster. */
-@media (min-width: 900px) {
-  .felt-dock {
-    padding: 14px 32px calc(16px + env(safe-area-inset-bottom));
-  }
-  .felt-dock > * {
-    max-width: 880px;
-    width: 100%;
-    margin: 0 auto;
-  }
+/* The dock becomes a full-width bottom action bar in the stadium ("standard")
+   layout — transparent and borderless so it reads as part of the table, its
+   buttons spread wide across the bottom instead of a narrow centred cluster.
+   Scoped to `.felt-desk` (not a width media query) so it follows the chosen
+   layout: a phone forcing "standard" gets the wide bar too. */
+.felt-desk .felt-dock {
+  padding: 14px 32px calc(16px + env(safe-area-inset-bottom));
+}
+.felt-desk .felt-dock > * {
+  max-width: 880px;
+  width: 100%;
+  margin: 0 auto;
 }
 .felt-blob {
   position: absolute;

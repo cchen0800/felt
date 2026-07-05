@@ -7,6 +7,7 @@ import { connect, deleteTable, enterLobby, landing } from "./socket";
 import { useStore } from "./store";
 import { itemV, screenV, staggerV, tap, toastV } from "./motion";
 import { loadThemeId, setTheme, type ThemeId } from "./themes";
+import { loadLayout, resolveDesktop, setLayout, type LayoutPref } from "./layout";
 
 /** The overlay screens layered on top of the lobby/table. */
 type Screen = "table" | "settings" | "settle" | "host" | "summary" | "config";
@@ -16,6 +17,7 @@ export function App() {
   const [booted, setBooted] = useState(false);
   const [screen, setScreen] = useState<Screen>("table");
   const [theme, setThemeState] = useState<ThemeId>(loadThemeId());
+  const [layout, setLayoutState] = useState<LayoutPref>(loadLayout());
   const desktop = useIsDesktop();
 
   // Resolve the signed-in user on boot (session cookie → /auth/me).
@@ -47,13 +49,18 @@ export function App() {
     setThemeState(id);
   };
 
+  const pickLayout = (v: LayoutPref) => {
+    setLayout(v);
+    setLayoutState(v);
+  };
+
   // Plain early-returns for the top-level splash → login → username → app states.
   // (A root AnimatePresence mode="wait" here froze mid-exit under React 19
   // StrictMode — see HANDOFF.md. The transitions that matter live in AppShell.)
   if (!booted) return <Splash>Loading…</Splash>;
   if (!me) return <LoginScreen />;
   if (me.needsUsername) return <ProfileSetup />;
-  return <AppShell desktop={desktop} screen={screen} setScreen={setScreen} theme={theme} pickTheme={pickTheme} view={view} mode={mode} watching={watching} />;
+  return <AppShell desktop={desktop} screen={screen} setScreen={setScreen} theme={theme} pickTheme={pickTheme} layout={layout} pickLayout={pickLayout} view={view} mode={mode} watching={watching} />;
 }
 
 function AppShell({
@@ -62,6 +69,8 @@ function AppShell({
   setScreen,
   theme,
   pickTheme,
+  layout,
+  pickLayout,
   view,
   mode,
   watching,
@@ -71,6 +80,8 @@ function AppShell({
   setScreen: React.Dispatch<React.SetStateAction<Screen>>;
   theme: ThemeId;
   pickTheme: (id: ThemeId) => void;
+  layout: LayoutPref;
+  pickLayout: (v: LayoutPref) => void;
   view: ReturnType<typeof useStore.getState>["view"];
   mode: ReturnType<typeof useStore.getState>["mode"];
   watching: boolean;
@@ -111,9 +122,16 @@ function AppShell({
                     : "seatpicker"
                   : "table";
 
+  // The layout preference (Standard/Simplified) overrides only the live TABLE
+  // view — the lobby, settings, and settle screens keep following the real
+  // viewport so their desktop two-column layouts are never forced onto a phone.
+  const tableDesktop = resolveDesktop(layout, desktop);
+  const atTable = screenKey === "table" || screenKey === "watch";
+  const rootDesktop = atTable ? tableDesktop : desktop;
+
   const content =
     screen === "settings" ? (
-      <Settings current={theme} onPick={pickTheme} view={view} desktop={desktop} />
+      <Settings current={theme} onPick={pickTheme} layout={layout} onPickLayout={pickLayout} view={view} desktop={desktop} />
     ) : screen === "config" ? (
       <CreateForm desktop={desktop} onDone={() => setScreen("table")} />
     ) : screen === "summary" && view ? (
@@ -130,18 +148,18 @@ function AppShell({
       <SeatPicker view={view} desktop={desktop} />
     ) : view.youSeat === null ? (
       <>
-        <OvalTable view={view} desktop={desktop} />
+        <OvalTable view={view} desktop={tableDesktop} />
         <WatchBar onTakeSeat={() => useStore.setState({ watching: false })} />
       </>
     ) : (
       <>
-        <OvalTable view={view} desktop={desktop} />
-        <Dock view={view} desktop={desktop} onSettle={() => setScreen("settle")} onSummary={() => setScreen("summary")} />
+        <OvalTable view={view} desktop={tableDesktop} />
+        <Dock view={view} desktop={tableDesktop} onSettle={() => setScreen("settle")} onSummary={() => setScreen("summary")} />
       </>
     );
 
   return (
-    <motion.div className={desktop ? "felt-desk" : "felt-frame"} style={desktop ? undefined : { overflow: "hidden" }} variants={screenV} initial="initial" animate="animate" exit="exit">
+    <motion.div className={rootDesktop ? "felt-desk" : "felt-frame"} style={rootDesktop ? undefined : { overflow: "hidden" }} variants={screenV} initial="initial" animate="animate" exit="exit">
       <div className="felt-blob" />
       <TopBar
         subScreen={subScreen}
@@ -169,7 +187,7 @@ function AppShell({
         </motion.div>
       </div>
       {/* Table chat overlays the table (seated or watching) — not the lobby or a sub-screen. */}
-      {view && !inLobby && !subScreen && (seated || watching) && <TableChat desktop={desktop} />}
+      {view && !inLobby && !subScreen && (seated || watching) && <TableChat desktop={tableDesktop} />}
     </motion.div>
   );
 }
