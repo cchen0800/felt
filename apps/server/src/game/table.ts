@@ -1089,6 +1089,9 @@ export class Table {
       startedTs: this.startedTs,
       biggestPot: n(this.biggestPot),
       seats,
+      // Watchers are a live-connection concept the Table can't see — the WS layer
+      // fills the real roster (deduped, per-viewer) when it broadcasts. Default empty.
+      watchers: [],
       legal,
       payouts: this.lastPayouts
         ? // Drop a lingering payout for any seat whose occupant has since changed,

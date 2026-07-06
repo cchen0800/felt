@@ -90,6 +90,9 @@ importers:
       vitest:
         specifier: ^2.1.5
         version: 2.1.9(@types/node@22.20.0)(lightningcss@1.32.0)(terser@5.48.0)
+      ws:
+        specifier: ^8.18.0
+        version: 8.21.0
 
   apps/web:
     dependencies:

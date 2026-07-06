@@ -142,6 +142,11 @@ export type ClientMsg = z.infer<typeof ClientMsg>;
 
 // ---------- server -> client ----------
 
+/** A person's public presence badge — name + avatar, no userId (same privacy rule
+ *  as SeatView). Used for the lobby roster and a table's watchers. */
+export const PersonView = z.object({ name: z.string(), avatarUrl: z.string().nullable() });
+export type PersonView = z.infer<typeof PersonView>;
+
 export const SeatView = z.object({
   seatNo: z.number(),
   name: z.string(),
@@ -267,6 +272,9 @@ export const TableView = z.object({
   /** The largest pot reached in any hand this session (chips = cents). */
   biggestPot: z.number(),
   seats: z.array(SeatView),
+  /** Everyone present at the table without a seat — the "railbirds" watching. Deduped
+   *  per user and excluding the viewer, so the UI reads "N others watching". */
+  watchers: z.array(PersonView),
   legal: LegalView,
   payouts: z.record(z.string(), z.number()).optional(),
   /** Live settle-up: who's up/down and the minimized "who owes whom". */
@@ -320,14 +328,15 @@ export const LobbyTableView = z.object({
   isHost: z.boolean(),
   /** Seated players (seat order) — name + avatar for the lobby's avatar stack.
    *  No userId, so nothing here can be used to impersonate. */
-  players: z.array(z.object({ name: z.string(), avatarUrl: z.string().nullable() })),
+  players: z.array(PersonView),
 });
 export type LobbyTableView = z.infer<typeof LobbyTableView>;
 
 export const ServerMsg = z.discriminatedUnion("t", [
   z.object({ t: z.literal("welcome"), serverNow: z.number() }),
   z.object({ t: z.literal("pong"), text: z.string(), serverNow: z.number() }),
-  z.object({ t: z.literal("lobby"), tables: z.array(LobbyTableView) }),
+  /** The lobby list PLUS who else is standing in the lobby (roster excludes the viewer). */
+  z.object({ t: z.literal("lobby"), tables: z.array(LobbyTableView), players: z.array(PersonView) }),
   z.object({ t: z.literal("created"), tableId: z.string() }),
   z.object({ t: z.literal("table"), view: TableView }),
   /** The table you're watching was closed by its owner — go back to the lobby. */

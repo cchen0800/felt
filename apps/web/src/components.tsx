@@ -648,9 +648,11 @@ export function SeatPod({ s, deadlineTs, serverNow, won, dealIndex = 0, desktop 
   // Hold the stack at its pre-award value until the pot slide lands, then count up.
   const shownStack = useAwardedStack(s.stack, won ?? 0);
   const base = dealIndex * DEAL_STAGGER;
-  // Bigger opponent cards where there's room (desktop); the narrow mobile arc
-  // keeps the compact size so side seats don't collide with the board.
-  const cardSize: CardSize = desktop ? "md" : "sm";
+  // An opponent's hole cards are populated ONLY at a contested showdown (face-down
+  // otherwise) — size those UP so the ranks are actually readable. The compact size
+  // still governs face-down play, keeping the narrow mobile arc from colliding.
+  const revealed = !!s.holeCards;
+  const cardSize: CardSize = desktop ? (revealed ? "ml" : "md") : revealed ? "md" : "sm";
   const cd = DIMS[cardSize];
   const pairW = cd.w * 2 + 2;
   // Opponent identity sized up so faces + stacks read at a glance — approaching the
@@ -661,7 +663,10 @@ export function SeatPod({ s, deadlineTs, serverNow, won, dealIndex = 0, desktop 
   const capSize = desktop ? 9 : 7.5;
   return (
     <motion.div initial={{ opacity: 0, scale: 0.8 }} animate={{ opacity: s.status === "folded" ? 0.36 : 1, scale: winner ? 1.06 : 1, y: acting ? [0, -5, 0] : 0 }} transition={acting ? { y: { repeat: Infinity, duration: 1.3, ease: "easeInOut" }, default: soft } : soft} style={{ position: "relative", display: "flex", flexDirection: "column", alignItems: "center", gap: 6, width: Math.max(desktop ? 100 : 72, pairW), filter: winner ? "drop-shadow(0 0 9px var(--f-accent))" : undefined, animation: acting ? "fActGlow 1.3s ease-in-out infinite" : undefined }}>
-      {s.lastAction && !winner && (
+      {/* The last-action badge sits over the top of the cards — fine over face-down
+          backs, but at showdown it buries the revealed ranks. Once the cards are up,
+          drop it: the hand rank below says everything that matters now. */}
+      {s.lastAction && !winner && !revealed && (
         <div style={{ position: "absolute", top: -11, left: "50%", transform: "translateX(-50%)", zIndex: 6 }}>
           <ActionBadge action={s.lastAction} desktop={desktop} />
         </div>
@@ -912,6 +917,18 @@ export function OvalTable({ view, desktop = false }: { view: TableView; desktop?
   return (
     <div style={{ flex: 1, position: "relative", zIndex: 2 }}>
       <Felt desktop={desktop} />
+      {/* Who's at the table without a seat — the railbirds watching (see view.watchers). */}
+      {view.watchers.length > 0 && (
+        <motion.div
+          initial={{ opacity: 0, y: -4 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={soft}
+          style={{ position: "absolute", top: 8, right: 12, zIndex: 5, display: "flex", alignItems: "center", gap: 7, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 99, padding: "3px 11px 3px 5px", pointerEvents: "none" }}
+        >
+          <Avatars players={view.watchers} size={20} />
+          <span style={{ fontSize: 11, fontWeight: 700, letterSpacing: 0.2, color: "var(--f-muted)", whiteSpace: "nowrap" }}>{view.watchers.length} watching</span>
+        </motion.div>
+      )}
       <div ref={layerRef} style={{ position: "absolute", inset: 0, zIndex: 1 }}>
         {/* pot pill + halo + committed-bet chips + chip-sweep — drawn first so the
             seat pods and cards paint on top of the felt chips. */}
@@ -2005,6 +2022,8 @@ export function Home({ desktop = false, onCreate }: { desktop?: boolean; onCreat
           </AnimatePresence>
         </motion.div>
 
+        <LobbyPresence />
+
         <div style={{ height: 1, background: "var(--f-surface-border)" }} />
 
         <motion.button
@@ -2018,6 +2037,26 @@ export function Home({ desktop = false, onCreate }: { desktop?: boolean; onCreat
         <LastSessionCard />
       </div>
     </div>
+  );
+}
+
+/** The lobby-side presence roster: who ELSE is standing in the lobby right now
+ *  (server excludes you). Hidden when you're the only one here. Mirrors the table's
+ *  "N watching" chip — one glance tells you where everyone is. */
+function LobbyPresence() {
+  const people = useStore((s) => s.lobbyPeople);
+  if (people.length === 0) return null;
+  return (
+    <motion.div initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} transition={soft} style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+        <div style={{ fontSize: 11, fontWeight: 700, letterSpacing: 1.4, color: "var(--f-faint)" }}>IN THE LOBBY</div>
+        <div style={{ fontSize: 12, color: "var(--f-muted)" }}>{people.length} {people.length === 1 ? "other" : "others"}</div>
+      </div>
+      <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+        <Avatars players={people} size={30} />
+        <div style={{ fontSize: 12.5, color: "var(--f-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>{people.map((p) => p.name).join(", ")}</div>
+      </div>
+    </motion.div>
   );
 }
 

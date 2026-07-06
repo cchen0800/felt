@@ -3,7 +3,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import { claimUsername, fetchMe, GOOGLE_LOGIN_URL, uploadAvatar } from "./api";
 import { CreateForm, Dock, Home, HostControls, OvalTable, PrimaryBtn, SeatPicker, SessionSummary, Settings, Settle, TableChat } from "./components";
 import { AVATAR_PAINTS, paintIdxForSeed, PlaceholderAvatar, renderAvatarPng } from "./avatars";
-import { connect, deleteTable, enterLobby, landing } from "./socket";
+import { connect, deleteTable, landing, requestLobby } from "./socket";
 import { useStore } from "./store";
 import { itemV, screenV, staggerV, tap, toastV } from "./motion";
 import { loadThemeId, setTheme, type ThemeId } from "./themes";
@@ -97,7 +97,7 @@ function AppShell({
   // is how you peek the ledger and return to the still-live table without closing.
   const closeSettle = () => {
     if (view?.isHost) deleteTable();
-    else enterLobby();
+    else requestLobby(); // gated: a live hand shows "finish this hand first" instead of stranding you
     setScreen("table");
   };
 
@@ -167,7 +167,7 @@ function AppShell({
         onOpenSettings={() => setScreen("settings")}
         onHost={!subScreen && seated && view?.isHost ? () => setScreen("host") : undefined}
         tableLabel={inLobby ? "Lobby" : (view?.name ?? "Table")}
-        onBackToLobby={inLobby || subScreen ? undefined : () => enterLobby()}
+        onBackToLobby={inLobby || subScreen ? undefined : () => requestLobby()}
       />
       <ErrorToast />
       {/* Screen swaps lobby ↔ seat picker ↔ table ↔ settings. The keyed child still

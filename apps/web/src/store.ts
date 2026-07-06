@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { LobbyTableView, TableView } from "@kig/protocol";
+import type { LobbyTableView, PersonView, TableView } from "@kig/protocol";
 import type { Me } from "./api";
 
 export type Status = "connecting" | "online" | "offline";
@@ -11,6 +11,8 @@ interface State {
   mode: Mode;
   view: TableView | null;
   lobby: LobbyTableView[] | null;
+  /** Who else is standing in the lobby (excludes you) — the lobby-side presence roster. */
+  lobbyPeople: PersonView[];
   /** The signed-in user (server-authoritative). null = unauthenticated. */
   me: Me | null;
   tableId: string;
@@ -32,6 +34,7 @@ export const useStore = create<State>((set) => ({
   mode: "lobby",
   view: null,
   lobby: null,
+  lobbyPeople: [],
   me: null,
   tableId: "",
   error: null,

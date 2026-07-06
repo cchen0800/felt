@@ -165,7 +165,7 @@ function open() {
   ws.onmessage = (e) => {
     const m = JSON.parse(e.data) as ServerMsg;
     if (m.t === "table") applyTableView(m.view);
-    else if (m.t === "lobby") useStore.setState({ lobby: m.tables, error: null });
+    else if (m.t === "lobby") useStore.setState({ lobby: m.tables, lobbyPeople: m.players, error: null });
     else if (m.t === "created") joinTable(m.tableId); // hop straight into the table we just made
     else if (m.t === "closed") enterLobby(); // the table's owner closed it — back to the lobby
     else if (m.t === "error") {
@@ -205,13 +205,32 @@ const rememberTable = (tableId: string | null) => {
   }
 };
 
-/** Show the lobby: subscribe to the live table list. Keeps any seat we hold. */
+/** Show the lobby: subscribe to the live table list. Going to the lobby is a true
+ *  exit — the server releases any seat we held (cash out) so presence is single-state.
+ *  This is the RAW switch used for forced exits (table closed, dead invite); a user-
+ *  initiated exit goes through `requestLobby()`, which gates a live hand. */
 export function enterLobby() {
   clearPacing(); // drop any held street view so it can't overwrite the lobby
   rememberTable(null); // an explicit lobby visit is the new landing target
   target = { kind: "lobby" };
   useStore.setState({ mode: "lobby", view: null, watching: false });
   send({ t: "lobby" });
+}
+
+/** Can the hero go to the lobby right now? Blocked only while seated in a LIVE hand
+ *  ("finish this hand first"); watchers and between-hands players always can. Mirrors
+ *  the server's `Table.leave` mid-hand guard so the button gives instant feedback. */
+export const canLeaveNow = (view: TableView | null): boolean => !(view != null && view.youSeat !== null && view.phase === "playing");
+
+/** User-initiated exit (‹ Lobby arrow / Dock "Leave"). Gated: seated in a live hand
+ *  shows a note and stays put; otherwise leave optimistically (the server cashes out
+ *  the seat). The optimistic switch is instant — no round-trip before the UI moves. */
+export function requestLobby() {
+  if (!canLeaveNow(useStore.getState().view)) {
+    useStore.setState({ error: "Finish this hand first" });
+    return;
+  }
+  enterLobby();
 }
 
 // The invite target from a friend's link (`?t=<id>`), captured ONCE at load so
@@ -257,12 +276,10 @@ export function joinTable(tableId: string, watch = false) {
 export const sit = (seatNo: number, buyIn: number) => send({ t: "sit", seatNo, buyIn });
 export const sendChat = (text: string, kind: "text" | "emoji" = "text") => send({ t: "chat", text, kind });
 export const topUp = (amount: number) => send({ t: "topUp", amount });
-// Leaving the table drops you back to the lobby, not the buy-in/seat-picker
-// screen (which is where a seatless view would otherwise land you).
-export const leave = () => {
-  send({ t: "leave" });
-  enterLobby();
-};
+// The Dock "Leave" button shares the one gated exit: drop to the lobby (releasing
+// the seat), unless a live hand blocks it ("finish this hand first"). The single
+// `{t:"lobby"}` frame performs the server-side seat release — no separate `leave`.
+export const leave = () => requestLobby();
 export const startHand = () => send({ t: "startHand" });
 
 /**

@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { WebSocket } from "ws";
-import { ClientMsg, type ClientMsg as TClientMsg, type ServerMsg } from "@kig/protocol";
+import { ClientMsg, type ClientMsg as TClientMsg, type PersonView, type ServerMsg } from "@kig/protocol";
 import type { Action } from "@kig/engine";
 import { SESSION_COOKIE, type AuthService } from "../auth";
 import { env } from "../env";
@@ -42,20 +42,58 @@ export function registerGame(app: FastifyInstance, registry: TableRegistry, auth
   const lobbySockets = new Set<Conn>();
   const send = (sock: WebSocket, m: ServerMsg) => sock.send(JSON.stringify(m));
 
+  // ---- presence rosters (the single source of truth for "who is where") ----
+  // A conn lives in lobbySockets XOR tableSockets[tableId], so these two sets ARE
+  // the presence state. Both rosters dedupe by userId (multiple tabs count once) and
+  // exclude the viewer, so the UI reads "who ELSE is here".
+  const lobbyPeople = (exceptUserId: string | null): PersonView[] => {
+    const seen = new Set<string>();
+    const out: PersonView[] = [];
+    for (const c of lobbySockets) {
+      if (!c.userId || c.userId === exceptUserId || seen.has(c.userId)) continue;
+      seen.add(c.userId);
+      out.push({ name: c.name ?? "Player", avatarUrl: c.avatarUrl });
+    }
+    return out;
+  };
+  const watchersOf = (tableId: string, exceptUserId: string | null): PersonView[] => {
+    const set = tableSockets.get(tableId);
+    if (!set) return [];
+    const table = registry.get(tableId);
+    const seen = new Set<string>();
+    const out: PersonView[] = [];
+    for (const c of set) {
+      if (!c.userId || c.userId === exceptUserId || seen.has(c.userId)) continue;
+      if (table && table.seatOf(c.userId) !== undefined) continue; // seated → shown as a seat, not a watcher
+      seen.add(c.userId);
+      out.push({ name: c.name ?? "Player", avatarUrl: c.avatarUrl });
+    }
+    return out;
+  };
+  /** True if `userId` still has another live connection at `tableId` (another tab) —
+   *  so one tab going to the lobby must NOT release a seat the user is still holding. */
+  const hasOtherConnAt = (userId: string, tableId: string, except: Conn): boolean => {
+    const set = tableSockets.get(tableId);
+    if (!set) return false;
+    for (const c of set) if (c !== except && c.userId === userId) return true;
+    return false;
+  };
+
   const broadcast = (tableId: string) => {
     const table = registry.get(tableId);
     const conns = tableSockets.get(tableId);
-    // A table's own state changed — refresh its players AND the lobby watchers
-    // (seated counts / phase are visible in the lobby list).
-    if (table && conns) for (const c of conns) if (c.userId) send(c.socket, { t: "table", view: table.viewFor(c.userId) });
+    // A table's own state changed — refresh its players (with a per-viewer watcher
+    // roster) AND the lobby watchers (seated counts / phase show in the lobby list).
+    if (table && conns) for (const c of conns) if (c.userId) send(c.socket, { t: "table", view: { ...table.viewFor(c.userId), watchers: watchersOf(tableId, c.userId) } });
     broadcastLobby();
   };
 
-  // Per-viewer so each player's own tables are flagged (isHost) for lobby delete.
+  // Per-viewer so each player's own tables are flagged (isHost) for lobby delete, and
+  // the roster reads "who else is in the lobby with me".
   const lobbyFor = (userId: string | null) => registry.list().map((t) => t.lobbyView(userId));
   const broadcastLobby = () => {
     if (lobbySockets.size === 0) return;
-    for (const c of lobbySockets) send(c.socket, { t: "lobby", tables: lobbyFor(c.userId) });
+    for (const c of lobbySockets) send(c.socket, { t: "lobby", tables: lobbyFor(c.userId), players: lobbyPeople(c.userId) });
   };
 
   // Reap tables no one has touched in IDLE_TABLE_TTL_MS. Same close path as a host
@@ -140,13 +178,48 @@ export function registerGame(app: FastifyInstance, registry: TableRegistry, auth
     });
 
     socket.on("close", () => {
-      if (conn.tableId) tableSockets.get(conn.tableId)?.delete(conn);
+      const from = conn.tableId;
+      // A dropped socket keeps its seat (a refresh/blip must NOT cash you out) — it
+      // only leaves the presence sets. Broadcast so others see the watcher/lobby
+      // roster shrink live.
+      if (from) tableSockets.get(from)?.delete(conn);
       lobbySockets.delete(conn);
+      if (from) broadcast(from);
+      else broadcastLobby();
     });
 
     function requireTable(): { tableId: string; userId: string } {
       if (!conn.tableId || !conn.userId) throw new Error("join a table first");
       return { tableId: conn.tableId, userId: conn.userId };
+    }
+
+    /**
+     * Move this connection to the lobby — the single-state exit. If it's the user's
+     * LAST connection at their current table, release the seat too (cash out to the
+     * ledger). Returns false, changing nothing, when a live hand blocks the seat
+     * release (`Table.leave` throws mid-hand) — the caller reports MID_HAND so the
+     * player "finishes the hand first". A watcher (no seat) always leaves freely.
+     */
+    function detachToLobby(): boolean {
+      const from = conn.tableId;
+      if (from && conn.userId) {
+        const table = registry.get(from);
+        if (table && table.seatOf(conn.userId) !== undefined && !hasOtherConnAt(conn.userId, from, conn)) {
+          try {
+            table.leave(conn.userId);
+          } catch {
+            return false; // live hand — keep the seat and stay subscribed to the table
+          }
+        }
+        tableSockets.get(from)?.delete(conn);
+        conn.tableId = null;
+        lobbySockets.add(conn);
+        broadcast(from); // refresh the old table's players + watchers AND every lobby roster (incl. this newcomer)
+      } else {
+        lobbySockets.add(conn);
+        broadcastLobby();
+      }
+      return true;
     }
 
     /** Every non-ping action requires a bound session identity. */
@@ -163,12 +236,11 @@ export function registerGame(app: FastifyInstance, registry: TableRegistry, auth
 
         case "lobby": {
           if (!requireAuth()) return;
-          // Moving to the lobby view leaves the table's broadcast set (the seat,
-          // if any, stays — it's keyed by userId in the Table, not the socket).
-          if (conn.tableId) tableSockets.get(conn.tableId)?.delete(conn);
-          conn.tableId = null;
-          lobbySockets.add(conn);
-          return send(socket, { t: "lobby", tables: lobbyFor(conn.userId) });
+          // Going to the lobby is a true exit: it releases your seat (cash out) so a
+          // player is only ever in the lobby OR at one table — never holding a seat
+          // they're not sitting at. A live hand blocks it ("finish this hand first").
+          if (!detachToLobby()) return send(socket, { t: "error", code: "MID_HAND", msg: "finish this hand first" });
+          return;
         }
 
         case "create": {
@@ -182,7 +254,22 @@ export function registerGame(app: FastifyInstance, registry: TableRegistry, auth
           if (!requireAuth()) return;
           const table = registry.get(msg.tableId);
           if (!table) return send(socket, { t: "error", code: "NO_TABLE", msg: "that table no longer exists" });
-          if (conn.tableId && conn.tableId !== msg.tableId) tableSockets.get(conn.tableId)?.delete(conn); // drop a prior table's set
+          const from = conn.tableId;
+          if (from && from !== msg.tableId) {
+            // Single-state: joining another table gives up the seat at the old one.
+            // Best-effort — a live hand keeps the parked seat (opening an invite mid-
+            // hand must not force a fold), unlike the client-gated lobby exit.
+            const old = registry.get(from);
+            if (old && conn.userId && old.seatOf(conn.userId) !== undefined && !hasOtherConnAt(conn.userId, from, conn)) {
+              try {
+                old.leave(conn.userId);
+              } catch {
+                /* mid-hand: keep the parked seat at the old table */
+              }
+            }
+            tableSockets.get(from)?.delete(conn); // drop the prior table's set
+            broadcast(from); // refresh the old table's players/watchers + lobby
+          }
           conn.tableId = msg.tableId;
           lobbySockets.delete(conn); // now watching a table, not the lobby
           table.setOnChange(() => broadcast(msg.tableId));
@@ -211,9 +298,11 @@ export function registerGame(app: FastifyInstance, registry: TableRegistry, auth
         }
 
         case "leave": {
-          const { tableId, userId } = requireTable();
-          registry.get(tableId)!.leave(userId);
-          return broadcast(tableId);
+          // Same single-state exit as going to the lobby (the Dock "Leave" button and
+          // the ‹ Lobby arrow share one path): release the seat and drop to the lobby.
+          if (!requireAuth()) return;
+          if (!detachToLobby()) return send(socket, { t: "error", code: "MID_HAND", msg: "finish this hand first" });
+          return;
         }
 
         case "startHand": {
