@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { claimUsername, fetchMe, GOOGLE_LOGIN_URL, uploadAvatar } from "./api";
-import { CreateForm, Dock, Home, HostControls, OvalTable, PrimaryBtn, SeatPicker, SessionSummary, Settings, Settle, TableChat } from "./components";
+import { CreateForm, Dock, Home, HostControls, OvalTable, PrimaryBtn, SeatPicker, SessionSummary, Settings, Settle, SimpleTable, TableChat } from "./components";
 import { AVATAR_PAINTS, paintIdxForSeed, PlaceholderAvatar, renderAvatarPng } from "./avatars";
 import { connect, deleteTable, landing, requestLobby } from "./socket";
 import { useStore } from "./store";
 import { itemV, screenV, staggerV, tap, toastV } from "./motion";
 import { loadThemeId, setTheme, type ThemeId } from "./themes";
-import { loadLayout, resolveDesktop, setLayout, type LayoutPref } from "./layout";
+import { loadLayout, setLayout, type LayoutPref } from "./layout";
 
 /** The overlay screens layered on top of the lobby/table. */
 type Screen = "table" | "settings" | "settle" | "host" | "summary" | "config";
@@ -122,11 +122,14 @@ function AppShell({
                     : "seatpicker"
                   : "table";
 
-  // The layout preference (Standard/Simplified) overrides only the live TABLE
-  // view — the lobby, settings, and settle screens keep following the real
-  // viewport so their desktop two-column layouts are never forced onto a phone.
-  const tableDesktop = resolveDesktop(layout, desktop);
+  // The layout preference applies only to the live TABLE view. "simplified" is a
+  // phone-first single column that always runs in the narrow frame (even on a
+  // desktop, centred). "standard" is the full spatial table — the oval on a phone,
+  // the wide stadium on a desktop — so it just follows the real viewport. The
+  // lobby/settings/settle screens always follow the viewport (never forced narrow).
   const atTable = screenKey === "table" || screenKey === "watch";
+  const simplified = atTable && layout === "simplified";
+  const tableDesktop = simplified ? false : desktop;
   const rootDesktop = atTable ? tableDesktop : desktop;
 
   const content =
@@ -148,12 +151,12 @@ function AppShell({
       <SeatPicker view={view} desktop={desktop} />
     ) : view.youSeat === null ? (
       <>
-        <OvalTable view={view} desktop={tableDesktop} />
+        {simplified ? <SimpleTable view={view} /> : <OvalTable view={view} desktop={tableDesktop} />}
         <WatchBar onTakeSeat={() => useStore.setState({ watching: false })} />
       </>
     ) : (
       <>
-        <OvalTable view={view} desktop={tableDesktop} />
+        {simplified ? <SimpleTable view={view} /> : <OvalTable view={view} desktop={tableDesktop} />}
         <Dock view={view} desktop={tableDesktop} onSettle={() => setScreen("settle")} onSummary={() => setScreen("summary")} />
       </>
     );

@@ -1028,6 +1028,203 @@ export function OvalTable({ view, desktop = false }: { view: TableView; desktop?
   );
 }
 
+// ---------------- simplified table ----------------
+
+/** One opponent in the simplified layout: a compact vertical stack — cards (or an
+ *  avatar between hands), name, stack pill, and their live bet chip. Mirrors the
+ *  SeatPod's states (acting glow, fold dim, winner, busted) in a tidier footprint. */
+function SimpleSeat({ s, deadlineTs, serverNow, won = 0, playing }: { s: SeatView; deadlineTs?: number | null; serverNow?: number; won?: number; playing: boolean }) {
+  const acting = s.isToAct;
+  const winner = won > 0;
+  const folded = s.status === "folded";
+  const busted = s.status === "idle" && s.stack <= 0;
+  const shownStack = useAwardedStack(s.stack, won);
+  const committed = playing ? s.committedThisRound : 0;
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: -6 }}
+      animate={{ opacity: folded ? 0.4 : 1, y: 0, scale: winner ? 1.05 : 1 }}
+      exit={{ opacity: 0, scale: 0.8 }}
+      transition={soft}
+      style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 4, minWidth: 56, filter: winner ? "drop-shadow(0 0 8px var(--f-accent))" : undefined }}
+    >
+      <div style={{ position: "relative", display: "flex", gap: 3, alignItems: "center", justifyContent: "center", minHeight: 44 }}>
+        {acting && deadlineTs != null && serverNow != null && (
+          <div style={{ position: "absolute", right: -12, top: -11, zIndex: 4 }}>
+            <TurnTimer deadlineTs={deadlineTs} serverNow={serverNow} size={24} />
+          </div>
+        )}
+        {s.lastAction && !winner && (
+          <div style={{ position: "absolute", top: -13, left: "50%", transform: "translateX(-50%)", zIndex: 5 }}>
+            <ActionBadge action={s.lastAction} />
+          </div>
+        )}
+        {s.hasCards ? (
+          <div style={{ display: "flex", gap: 3 }}>
+            <PlayingCard card={s.holeCards?.[0] ?? "back"} size="sm" />
+            <PlayingCard card={s.holeCards?.[1] ?? "back"} size="sm" delay={CARD_GAP} />
+          </div>
+        ) : (
+          <div style={{ borderRadius: 99, padding: 2, background: "var(--f-elevated)", boxShadow: "0 3px 10px rgba(0,0,0,.3), 0 0 0 1.5px var(--f-surface-border)" }}>
+            <Avatar name={s.name} url={s.avatarUrl} size={34} isBot={s.isBot} />
+          </div>
+        )}
+        {s.isButton && (
+          <span style={{ position: "absolute", right: -6, bottom: -5, width: 15, height: 15, borderRadius: 99, background: "var(--f-chip)", color: "var(--f-chip-ink)", fontSize: 8, fontWeight: 800, display: "flex", alignItems: "center", justifyContent: "center", zIndex: 4 }}>D</span>
+        )}
+      </div>
+      {/* At a contested showdown the seat's hand reads out (matches the oval pod). */}
+      {s.handRank && (
+        <div style={{ fontSize: 8, fontWeight: 800, letterSpacing: 0.3, textTransform: "uppercase", color: winner ? "var(--f-accent)" : "var(--f-muted)", maxWidth: 74, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{s.handRank}</div>
+      )}
+      <div style={{ display: "flex", alignItems: "center", gap: 4, maxWidth: 74 }}>
+        {s.isBot && <span style={{ fontSize: 7, fontWeight: 800, letterSpacing: 0.4, color: "var(--f-muted)", background: "var(--f-slot)", border: "1px solid var(--f-slot-border)", borderRadius: 4, padding: "1px 3px", flex: "none" }}>BOT</span>}
+        <span style={{ fontSize: 11, fontWeight: 700, color: winner || acting ? "var(--f-accent)" : "var(--f-ink)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{s.name}</span>
+      </div>
+      {busted ? (
+        <div style={{ fontSize: 9, fontWeight: 800, letterSpacing: 0.5, color: "#e2726b", border: "1px solid #e2726b", borderRadius: 99, padding: "1px 9px" }}>BUSTED</div>
+      ) : (
+        <div style={{ fontSize: 10, fontFamily: "var(--f-num-font)", fontWeight: 700, color: "var(--f-ink)", background: acting ? "transparent" : "var(--f-slot)", border: `1px solid ${acting ? "var(--f-accent)" : "var(--f-slot-border)"}`, borderRadius: 99, padding: "1px 8px", boxShadow: acting ? "var(--f-glow-soft)" : undefined }}>
+          <AnimatedNumber value={shownStack} format={usd} />
+        </div>
+      )}
+      <AnimatePresence>
+        {committed > 0 && (
+          <motion.div key="bet" initial={{ opacity: 0, scale: 0.6 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.6 }} transition={snappy}>
+            <BetChip amount={committed} allin={s.status === "allin"} />
+          </motion.div>
+        )}
+      </AnimatePresence>
+      {winner && (
+        <motion.div initial={{ opacity: 0, scale: 0.5 }} animate={{ opacity: 1, scale: 1 }} transition={snappy} style={{ fontSize: 9, fontWeight: 800, letterSpacing: 0.3, textTransform: "uppercase", color: "var(--f-accent-ink)", background: "var(--f-accent)", borderRadius: 99, padding: "1px 8px" }}>
+          Won {usd(won)}
+        </motion.div>
+      )}
+    </motion.div>
+  );
+}
+
+/**
+ * The simplified table: a clean, phone-first single column — opponents in a row up
+ * top, the community board in its own boxed panel with the pot, and the hero's
+ * cards + name pill anchored at the bottom (the action bar is the shared `Dock`,
+ * rendered by App.tsx). Reuses the same cards, chips, timers, and award holds as
+ * the oval, so gameplay behaves identically — only the arrangement differs.
+ */
+export function SimpleTable({ view }: { view: TableView }) {
+  const heroSeat = view.youSeat ?? 0;
+  const opponents = view.seats
+    .filter((s) => s.seatNo !== view.youSeat)
+    .sort((a, b) => ((a.seatNo - heroSeat + 9) % 9) - ((b.seatNo - heroSeat + 9) % 9));
+  const hero = view.seats.find((s) => s.seatNo === view.youSeat) ?? null;
+  const playing = view.phase === "playing";
+  const heroWon = hero && view.phase === "complete" ? view.payouts?.[String(hero.seatNo)] ?? 0 : 0;
+  const heroShownStack = useAwardedStack(hero?.stack ?? 0, heroWon);
+  const heroCommitted = playing ? hero?.committedThisRound ?? 0 : 0;
+  const betTray = useStore((s) => s.betTray);
+  const bubbles = useSeatBubbles(view.chat ?? []);
+  const heroBubble = hero ? bubbles.get(hero.seatNo) ?? null : null;
+
+  return (
+    <div style={{ flex: 1, display: "flex", flexDirection: "column", position: "relative", zIndex: 2, minHeight: 0 }}>
+      {view.watchers.length > 0 && (
+        <motion.div
+          initial={{ opacity: 0, y: -4 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={soft}
+          style={{ position: "absolute", top: 2, right: 14, zIndex: 6, display: "flex", alignItems: "center", gap: 6, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 99, padding: "3px 10px 3px 5px", pointerEvents: "none" }}
+        >
+          <Avatars players={view.watchers} size={18} />
+          <span style={{ fontSize: 10, fontWeight: 700, color: "var(--f-muted)", whiteSpace: "nowrap" }}>{view.watchers.length} watching</span>
+        </motion.div>
+      )}
+
+      {/* Opponents — a centred, wrapping row. */}
+      <div style={{ display: "flex", gap: 14, justifyContent: "center", flexWrap: "wrap", padding: "16px 12px 0", minHeight: 104 }}>
+        {opponents.length === 0 ? (
+          <div style={{ fontSize: 12, color: "var(--f-faint)", padding: "30px 0" }}>No one else here yet — share the table.</div>
+        ) : (
+          <AnimatePresence>
+            {opponents.map((s) => (
+              <SimpleSeat key={s.seatNo} s={s} deadlineTs={view.deadlineTs} serverNow={view.serverNow} won={view.phase === "complete" ? view.payouts?.[String(s.seatNo)] ?? 0 : 0} playing={playing} />
+            ))}
+          </AnimatePresence>
+        )}
+      </div>
+
+      {/* Board panel — the community cards + pot, boxed on the felt. */}
+      <div style={{ margin: "18px 14px 0", padding: "16px 10px", borderRadius: 20, background: "var(--f-felt-bg)", border: "1px solid var(--f-felt-border)", boxShadow: "inset 0 0 0 1px var(--f-felt-inner), inset 0 8px 34px rgba(0,0,0,.26)", display: "flex", flexDirection: "column", alignItems: "center", gap: 12 }}>
+        {view.bombPotMode && <BombBadge mode={view.bombPotMode} />}
+        {view.boards.length > 1 ? <DualBoard view={view} /> : <Board view={view} />}
+        <div style={{ fontSize: 12, color: "var(--f-muted)", fontWeight: 600, letterSpacing: 0.6 }}>
+          POT · <AnimatedNumber value={view.pot} format={usd} style={{ color: "var(--f-pot-num)", fontFamily: "var(--f-num-font)", fontWeight: 800 }} />
+        </div>
+      </div>
+
+      {/* Hero — cards + name pill, pinned toward the dock. */}
+      <div style={{ flex: 1, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "flex-end", gap: 8, padding: "14px 8px 6px", minHeight: 0 }}>
+        {hero && (
+          <motion.div animate={{ opacity: betTray ? 0 : 1 }} transition={quick} style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 8, pointerEvents: betTray ? "none" : "auto", maxWidth: "100%" }}>
+            <AnimatePresence>{heroBubble && <HeroBubble key={heroBubble.id} m={heroBubble} desktop={false} />}</AnimatePresence>
+            <AnimatePresence>
+              {heroCommitted > 0 && (
+                <motion.div key="herobet" initial={{ opacity: 0, scale: 0.6 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.6 }} transition={snappy}>
+                  <BetChip amount={heroCommitted} allin={hero.status === "allin"} />
+                </motion.div>
+              )}
+            </AnimatePresence>
+            <AnimatePresence>
+              {hero.hasCards && (
+                <motion.div key="hc" exit={{ opacity: 0, y: 30, scale: 0.6, rotateZ: 6, transition: { duration: 0.55, ease } }} style={{ display: "flex", gap: 8 }}>
+                  <PlayingCard card={hero.holeCards?.[0] ?? "back"} size="ml" tilt={-4} delay={0} />
+                  <PlayingCard card={hero.holeCards?.[1] ?? "back"} size="ml" tilt={4} delay={CARD_GAP} />
+                </motion.div>
+              )}
+            </AnimatePresence>
+            {hero.handRank && (
+              <div style={{ fontSize: 10, fontWeight: 800, letterSpacing: 0.5, textTransform: "uppercase", color: heroWon > 0 ? "var(--f-accent)" : "var(--f-muted)" }}>{hero.handRank}</div>
+            )}
+            {hero.lastAction && heroWon <= 0 && <ActionBadge action={hero.lastAction} hideAmount />}
+            {/* Name pill — avatar anchored on the left edge, timer when it's your turn. */}
+            <div style={{ display: "flex", alignItems: "center", maxWidth: "calc(100vw - 24px)" }}>
+              {!hero.isBot && (
+                <div style={{ position: "relative", zIndex: 1, flex: "none", marginRight: -14, borderRadius: 99, padding: 3, background: "var(--f-elevated)", boxShadow: "0 6px 18px rgba(0,0,0,.5), 0 0 0 2px var(--f-accent)" }}>
+                  <Avatar name={hero.name} url={hero.avatarUrl} size={40} />
+                </div>
+              )}
+              <motion.div
+                animate={{ y: hero.isToAct ? [0, -5, 0] : 0 }}
+                transition={hero.isToAct ? { y: { repeat: Infinity, duration: 1.3, ease: "easeInOut" } } : soft}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  minWidth: 0,
+                  gap: 8,
+                  background: hero.isToAct ? "var(--f-acting-bg)" : "var(--f-elevated)",
+                  border: `2px solid ${hero.isToAct ? "var(--f-accent)" : "var(--f-surface-border)"}`,
+                  borderRadius: 99,
+                  padding: hero.isBot ? "6px 15px" : "6px 14px 6px 20px",
+                  animation: hero.isToAct ? "fPulse 1.3s ease-in-out infinite" : undefined,
+                  boxShadow: heroWon > 0 ? "0 0 22px -2px var(--f-accent)" : "var(--f-glow-soft)",
+                }}
+              >
+                {hero.isToAct && view.deadlineTs != null && <TurnTimer deadlineTs={view.deadlineTs} serverNow={view.serverNow} size={30} />}
+                {hero.isHost && (heroWon <= 0 || !hero.isToAct) && <HostBadge />}
+                <span style={{ fontSize: 14, fontWeight: 700, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{hero.name}</span>
+                <div style={{ display: "flex", flexDirection: "column", alignItems: "center", flex: "none", lineHeight: 1.05 }}>
+                  <AnimatedNumber value={heroShownStack} format={usd} style={{ fontSize: 15, fontWeight: 800, color: hero.isToAct ? "var(--f-accent)" : "var(--f-ink)", fontFamily: "var(--f-num-font)" }} />
+                  <span style={{ fontSize: 8.5, fontWeight: 800, letterSpacing: 1, color: "var(--f-muted)", textTransform: "uppercase" }}>Stack</span>
+                </div>
+                {heroWon > 0 && <span style={{ fontSize: 12, fontWeight: 800, letterSpacing: 0.3, textTransform: "uppercase", color: "var(--f-accent)", fontFamily: "var(--f-num-font)", flex: "none" }}>Won {usd(heroWon)}</span>}
+              </motion.div>
+            </div>
+          </motion.div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 // ---------------- dock / controls ----------------
 
 /**
@@ -2714,15 +2911,14 @@ export function Settings({ current, onPick, layout, onPickLayout, view, desktop 
     </div>
   );
 
-  // Standard = the full casino stadium table; Simplified = the compact portrait
-  // oval. Auto picks by screen size (the old behaviour). Applies live on every
-  // device — a phone can run the big table, a laptop the tidy oval.
+  // Standard = the full spatial table (the phone oval / the wide desktop stadium);
+  // Simplified = the compact single-column view (opponents in a row, a boxed board,
+  // your cards + a name pill). Applies live on every device.
   const layoutRow = (
     <SegRow
       title="Table layout"
-      sub="Standard is the full casino table; Simplified is the compact oval. Auto picks by screen size."
+      sub="Standard is the full poker table. Simplified is a clean, compact single-column view."
       options={[
-        { value: "auto", label: "Auto" },
         { value: "standard", label: "Standard" },
         { value: "simplified", label: "Simplified" },
       ]}

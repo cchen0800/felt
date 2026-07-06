@@ -1,1 +1,3 @@
-{ "version":"0.0.1","configurations":[] }
+{ "version":"0.0.1","configurations":[
+  { "name":"kig-web", "runtimeExecutable":"pnpm", "runtimeArgs":["dev:web"], "port":5173 }
+] }
