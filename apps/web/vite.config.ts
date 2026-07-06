@@ -15,6 +15,12 @@ export default defineConfig({
       // the server. Keep them off the precache too (they're dynamic / auth'd).
       workbox: {
         navigateFallbackDenylist: [/^\/auth/, /^\/avatars/, /^\/ws/, /^\/healthz/],
+        // Take control and swap to the new bundle on the very next load instead of
+        // waiting for every tab to close — otherwise a deploy sits behind the
+        // cached SW and users (and I, testing) keep seeing the stale build.
+        skipWaiting: true,
+        clientsClaim: true,
+        cleanupOutdatedCaches: true,
       },
       manifest: {
         name: "Kig",

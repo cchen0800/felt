@@ -473,7 +473,7 @@ function Center({ children }: { children: React.ReactNode }) {
 
 function Splash({ children }: { children: React.ReactNode }) {
   return (
-    <motion.div variants={screenV} initial={false} animate="animate" exit="exit" style={{ minHeight: "100dvh", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--f-faint)", fontSize: 14 }}>
+    <motion.div variants={screenV} initial={false} animate="animate" exit="exit" style={{ minHeight: "var(--app-h, 100dvh)", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--f-faint)", fontSize: 14 }}>
       {children}
     </motion.div>
   );

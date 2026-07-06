@@ -21,6 +21,7 @@ export const THEMES: Record<ThemeId, ThemeMeta> = {
     sub: "Glassy dark · cyan glow",
     themeColor: "#0d1a22",
     vars: {
+      "--f-chrome-bottom": "#05060a",
       "--f-bg": "radial-gradient(130% 80% at 50% 0%,#0d1a22 0%,#080b10 46%,#05060a 100%)",
       "--f-blob": "radial-gradient(circle,rgba(34,211,238,.20),transparent 70%)",
       "--f-ink": "#eaf6f8", "--f-muted": "rgba(234,246,248,.55)", "--f-faint": "rgba(234,246,248,.34)",
@@ -53,6 +54,7 @@ export const THEMES: Record<ThemeId, ThemeMeta> = {
     sub: "Emerald · real gold",
     themeColor: "#0a2b1f",
     vars: {
+      "--f-chrome-bottom": "#061a12",
       "--f-bg": "radial-gradient(120% 85% at 50% 32%,#15543f 0%,#0d3a2b 46%,#061a12 100%)",
       "--f-blob": "radial-gradient(circle,rgba(212,175,55,.14),transparent 70%)",
       "--f-ink": "#f4ecd8", "--f-muted": "rgba(244,236,216,.58)", "--f-faint": "rgba(244,236,216,.42)",
@@ -85,6 +87,7 @@ export const THEMES: Record<ThemeId, ThemeMeta> = {
     sub: "Airy minimal · indigo",
     themeColor: "#f3f3f0",
     vars: {
+      "--f-chrome-bottom": "#f3f3f0",
       "--f-bg": "#f3f3f0",
       "--f-blob": "radial-gradient(circle,rgba(79,70,229,.05),transparent 70%)",
       "--f-ink": "#18181b", "--f-muted": "#71717a", "--f-faint": "#a1a1aa",
@@ -117,6 +120,7 @@ export const THEMES: Record<ThemeId, ThemeMeta> = {
     sub: "Wine felt · brass & ivory",
     themeColor: "#3d101b",
     vars: {
+      "--f-chrome-bottom": "#12060a",
       "--f-bg": "radial-gradient(120% 85% at 50% 30%,#4a1420 0%,#2a0c14 46%,#12060a 100%)",
       "--f-blob": "radial-gradient(circle,rgba(198,138,63,.16),transparent 70%)",
       "--f-ink": "#f2e3cf", "--f-muted": "rgba(242,227,207,.56)", "--f-faint": "rgba(242,227,207,.4)",
@@ -149,6 +153,7 @@ export const THEMES: Record<ThemeId, ThemeMeta> = {
     sub: "Sunset amber · hot magenta",
     themeColor: "#341446",
     vars: {
+      "--f-chrome-bottom": "#0c0716",
       "--f-bg": "radial-gradient(130% 90% at 50% 8%,#3a1546 0%,#1e0e2e 46%,#0c0716 100%)",
       "--f-blob": "radial-gradient(circle,rgba(255,138,76,.18),transparent 70%)",
       "--f-ink": "#ffeede", "--f-muted": "rgba(255,238,222,.58)", "--f-faint": "rgba(255,238,222,.4)",
@@ -181,6 +186,7 @@ export const THEMES: Record<ThemeId, ThemeMeta> = {
     sub: "Pure black · phosphor mono",
     themeColor: "#04140a",
     vars: {
+      "--f-chrome-bottom": "#000000",
       "--f-bg": "radial-gradient(120% 80% at 50% 0%,#04140a 0%,#020a05 50%,#000000 100%)",
       "--f-blob": "radial-gradient(circle,rgba(52,231,140,.14),transparent 70%)",
       "--f-ink": "#c8f7d8", "--f-muted": "rgba(200,247,216,.55)", "--f-faint": "rgba(200,247,216,.34)",
@@ -213,6 +219,7 @@ export const THEMES: Record<ThemeId, ThemeMeta> = {
     sub: "Warm parchment · terracotta",
     themeColor: "#f4ecdb",
     vars: {
+      "--f-chrome-bottom": "#f4ecdb",
       "--f-bg": "#f4ecdb",
       "--f-blob": "radial-gradient(circle,rgba(193,102,58,.06),transparent 70%)",
       "--f-ink": "#2e2116", "--f-muted": "#7a6a58", "--f-faint": "#ab9a86",
@@ -255,8 +262,15 @@ export function applyTheme(id: ThemeId): void {
   const root = document.documentElement;
   for (const [k, v] of Object.entries(t.vars)) root.style.setProperty(k, v);
   root.dataset.theme = id;
-  // Tint the browser chrome (status bar / address bar) to match the table so it
-  // reads as full-bleed with no black bands top and bottom.
+  // Tint the browser chrome (status bar / toolbar) to match the felt so it reads
+  // as full-bleed. iOS 26 Safari (Liquid Glass) IGNORES the theme-color meta and
+  // instead samples a solid `background-color` from a fixed element at each edge —
+  // a gradient's background-color is transparent, which sampled as black. So the
+  // CSS paints a solid strip at each edge: `--f-chrome-top` (this theme's bright
+  // top color) for the status bar and the per-theme `--f-chrome-bottom` (dark felt
+  // edge, in vars) for the toolbar — so each bar blends with the felt it touches.
+  // The meta still helps Android Chrome / older iOS, so we keep setting it too.
+  root.style.setProperty("--f-chrome-top", t.themeColor);
   const meta = document.querySelector('meta[name="theme-color"]');
   if (meta) meta.setAttribute("content", t.themeColor);
 }

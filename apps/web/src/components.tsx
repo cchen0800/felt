@@ -693,7 +693,7 @@ export function SeatPod({ s, deadlineTs, serverNow, won, dealIndex = 0, desktop 
               </motion.div>
             ) : (
               <motion.div key="ava" initial={{ opacity: 0, scale: 0.85 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.85 }} transition={soft} style={{ borderRadius: 99, padding: 2, background: "var(--f-elevated)", boxShadow: "0 3px 12px rgba(0,0,0,.3), 0 0 0 1.5px var(--f-surface-border)" }}>
-                <Avatar name={s.name} url={s.avatarUrl} size={avaSize} />
+                <Avatar name={s.name} url={s.avatarUrl} size={avaSize} isBot={s.isBot} />
               </motion.div>
             )}
           </AnimatePresence>
@@ -712,7 +712,7 @@ export function SeatPod({ s, deadlineTs, serverNow, won, dealIndex = 0, desktop 
                 transition={snappy}
                 style={{ position: "absolute", left: desktop ? -14 : -9, bottom: desktop ? -12 : -8, zIndex: 5, borderRadius: 99, padding: 2, background: "var(--f-elevated)", boxShadow: "0 3px 10px rgba(0,0,0,.4), 0 0 0 1.5px var(--f-surface-border)" }}
               >
-                <Avatar name={s.name} url={s.avatarUrl} size={desktop ? 30 : 21} />
+                <Avatar name={s.name} url={s.avatarUrl} size={desktop ? 30 : 21} isBot={s.isBot} />
               </motion.div>
             )}
           </AnimatePresence>
@@ -1898,7 +1898,7 @@ export function RebuyOverlay({ view, desktop = false, onClose }: { view: TableVi
 /** A player's profile picture — the image when set, else a name-seeded placeholder
  *  icon (never a letter). Falls back to the icon if the image fails to load. Used at
  *  the table, lobby, and chat. */
-export function Avatar({ name, url, size = 34, ring }: { name: string; url?: string | null; size?: number; ring?: boolean }) {
+export function Avatar({ name, url, size = 34, ring, isBot }: { name: string; url?: string | null; size?: number; ring?: boolean; isBot?: boolean }) {
   const [failed, setFailed] = useState(false);
   if (url && !failed) {
     return (
@@ -1910,7 +1910,8 @@ export function Avatar({ name, url, size = 34, ring }: { name: string; url?: str
       />
     );
   }
-  return <PlaceholderAvatar name={name} size={size} ring={ring} />;
+  // Bots get a fun emoji persona; humans get the gradient + silhouette.
+  return <PlaceholderAvatar name={name} size={size} ring={ring} emoji={isBot ? botEmojiFor(name) : undefined} />;
 }
 
 /** Signed money for a net result (+$60 / −$30). Values are cents. */
@@ -2216,6 +2217,12 @@ function FieldLabel({ children, right }: { children: React.ReactNode; right?: Re
  * desktop a live Preview card sits alongside; on mobile it's a single column.
  * Money is in CENTS ($1 = 100). Defaults: $1/$2 blinds, 20–100 BB buy-in.
  */
+// A realistic table personality mix for one-tap "fill with bots" — mostly solid
+// regs, seasoned with a rock, a station, a maniac, and a wildcard.
+const FILL_CYCLE: BotStyle[] = ["balanced", "nit", "station", "aggressive", "balanced", "random", "nit", "station"];
+const botAssortment = (n: number): BotStyle[] =>
+  Array.from({ length: Math.max(0, n) }, (_, i) => FILL_CYCLE[i % FILL_CYCLE.length]!);
+
 export function CreateForm({ desktop = false, onDone }: { desktop?: boolean; onDone: () => void }) {
   const [name, setName] = useState("");
   const [sb, setSb] = useState(100);
@@ -2310,16 +2317,22 @@ export function CreateForm({ desktop = false, onDone }: { desktop?: boolean; onD
   const botCount = (
     <span style={{ fontSize: 11, color: "var(--f-muted)", fontFamily: "var(--f-num-font)" }}>{Math.min(bots.length, maxBots)} / {maxBots}</span>
   );
+  const full = bots.length >= maxBots;
   const botAdders = (
     <div style={{ display: "flex", flexWrap: "wrap", gap: 7 }}>
-      {BOT_STYLE_META.map((m) => {
-        const full = bots.length >= maxBots;
-        return (
-          <motion.button key={m.id} type="button" whileTap={full ? undefined : tap} disabled={full} onClick={() => setBots((b) => [...b, m.id])} title={m.blurb} style={{ padding: "8px 12px", borderRadius: 10, background: "transparent", border: "1px solid var(--f-surface-border)", color: "var(--f-ink)", fontSize: 12.5, fontWeight: 600, cursor: full ? "default" : "pointer", opacity: full ? 0.35 : 1, fontFamily: "inherit" }}>
-            + {m.label}
-          </motion.button>
-        );
-      })}
+      <motion.button key="fill" type="button" whileTap={full ? undefined : tap} disabled={full} onClick={() => setBots((b) => [...b, ...botAssortment(maxBots - b.length)])} title="Fill every seat with an assorted mix of bots" style={{ padding: "8px 12px", borderRadius: 10, background: "var(--f-accent)", border: "1px solid var(--f-accent)", color: "var(--f-accent-ink)", fontSize: 12.5, fontWeight: 700, cursor: full ? "default" : "pointer", opacity: full ? 0.35 : 1, fontFamily: "inherit" }}>
+        ✨ Fill table
+      </motion.button>
+      {BOT_STYLE_META.map((m) => (
+        <motion.button key={m.id} type="button" whileTap={full ? undefined : tap} disabled={full} onClick={() => setBots((b) => [...b, m.id])} title={m.blurb} style={{ padding: "8px 12px", borderRadius: 10, background: "transparent", border: "1px solid var(--f-surface-border)", color: "var(--f-ink)", fontSize: 12.5, fontWeight: 600, cursor: full ? "default" : "pointer", opacity: full ? 0.35 : 1, fontFamily: "inherit" }}>
+          + {m.label}
+        </motion.button>
+      ))}
+      {bots.length > 0 && (
+        <motion.button key="clear" type="button" whileTap={tap} onClick={() => setBots([])} style={{ padding: "8px 12px", borderRadius: 10, background: "transparent", border: "1px solid var(--f-surface-border)", color: "var(--f-muted)", fontSize: 12.5, fontWeight: 600, cursor: "pointer", fontFamily: "inherit" }}>
+          Clear
+        </motion.button>
+      )}
     </div>
   );
   const seatedBots =
@@ -3098,18 +3111,33 @@ function Toggle({ on, onToggle }: { on: boolean; onToggle: () => void }) {
 function HostPlayers({ view }: { view: TableView }) {
   const [adding, setAdding] = useState(false);
   const occupied = new Set(view.seats.map((s) => s.seatNo));
-  const freeSeat = Array.from({ length: view.maxSeats }, (_, i) => i).find((n) => !occupied.has(n));
+  const freeSeats = Array.from({ length: view.maxSeats }, (_, i) => i).filter((n) => !occupied.has(n));
+  const freeSeat = freeSeats[0];
   const canAdd = freeSeat !== undefined && !view.sessionEnded;
   const buyIn = Math.min(view.maxBuyIn, Math.max(view.minBuyIn, view.bigBlind * 100));
   const seats = [...view.seats].sort((a, b) => a.seatNo - b.seatNo);
+  // One tap seats a bot in every empty chair (assorted styles) — a whole table of
+  // opponents to play, or a bot-only game to watch (hands auto-deal on their own).
+  const fillTable = () => {
+    const styles = botAssortment(freeSeats.length);
+    freeSeats.forEach((seat, i) => addBot(seat, styles[i]!, buyIn));
+    setAdding(false);
+  };
   return (
     <>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
         <span style={{ fontSize: 11, fontWeight: 700, letterSpacing: 1.2, color: "var(--f-faint)" }}>PLAYERS · {view.seats.length}</span>
         {canAdd && (
-          <motion.button whileTap={tap} onClick={() => setAdding((o) => !o)} style={{ border: "none", background: "none", cursor: "pointer", fontFamily: "inherit", fontSize: 12.5, fontWeight: 600, color: "var(--f-accent)" }}>
-            {adding ? "Done" : "＋ Add bot"}
-          </motion.button>
+          <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
+            {freeSeats.length >= 2 && (
+              <motion.button whileTap={tap} onClick={fillTable} style={{ border: "none", background: "none", cursor: "pointer", fontFamily: "inherit", fontSize: 12.5, fontWeight: 600, color: "var(--f-accent)" }}>
+                ✨ Fill with bots
+              </motion.button>
+            )}
+            <motion.button whileTap={tap} onClick={() => setAdding((o) => !o)} style={{ border: "none", background: "none", cursor: "pointer", fontFamily: "inherit", fontSize: 12.5, fontWeight: 600, color: "var(--f-accent)" }}>
+              {adding ? "Done" : "＋ Add bot"}
+            </motion.button>
+          </div>
         )}
       </div>
       <AnimatePresence>
@@ -3130,7 +3158,7 @@ function HostPlayers({ view }: { view: TableView }) {
       <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
         {seats.map((s) => (
           <motion.div key={s.seatNo} layout style={{ display: "flex", alignItems: "center", gap: 11, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 13, padding: "11px 13px" }}>
-            <Avatar name={s.name} url={s.avatarUrl} size={32} />
+            <Avatar name={s.name} url={s.avatarUrl} size={32} isBot={s.isBot} />
             <div style={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: 6 }}>
               <span style={{ fontSize: 14, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{s.name}</span>
               {s.isYou && <span style={{ fontSize: 10.5, fontWeight: 700, color: "var(--f-accent)", flexShrink: 0 }}>YOU</span>}

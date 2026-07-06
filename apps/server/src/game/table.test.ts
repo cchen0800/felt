@@ -240,6 +240,48 @@ describe("bots", () => {
     expect(t.viewFor("u0").payouts).toBeDefined();
   });
 
+  it("a bot-only table auto-starts its first hand — an unseated host can just fill and watch", () => {
+    // Manual clock so we can fire the queued auto-deal ourselves.
+    let seq = 0;
+    let now = 0;
+    const timers: { id: number; at: number; cb: () => void }[] = [];
+    const clock = {
+      now: () => now,
+      schedule: (ms: number, cb: () => void) => {
+        const id = ++seq;
+        timers.push({ id, at: now + ms, cb });
+        return id;
+      },
+      cancel: (h: unknown) => {
+        const i = timers.findIndex((x) => x.id === h);
+        if (i >= 0) timers.splice(i, 1);
+      },
+    };
+    const fireDue = () => {
+      timers.sort((a, b) => a.at - b.at);
+      const nx = timers.shift()!;
+      now = nx.at;
+      nx.cb();
+    };
+
+    const t = new Table("spectate", cfg, clock);
+    t.hostUserId = "host"; // the creator owns the table without taking a seat
+    t.autoDeal = true; // real created tables default auto-deal on (TableRegistry.create)
+    t.addBot("host", 0, "balanced", 100);
+    expect(t.hand).toBeNull(); // one bot can't start a hand
+    t.addBot("host", 1, "station", 100); // now two bots can play → a deal is queued
+    expect(t.hand).toBeNull(); // ...but only after the auto-deal delay
+    fireDue(); // the queued auto-deal fires with no human ever clicking "Deal"
+    expect(t.hand).not.toBeNull();
+    // The bots carry the hand to showdown on their own clocks.
+    let guard = 0;
+    while (t.hand!.street !== "complete") {
+      if (++guard > 400) throw new Error("bot-only hand did not converge");
+      fireDue();
+    }
+    expect(t.hand!.street).toBe("complete");
+  });
+
   it("a reused seat sheds ALL of the departed player's lingering display (cards, commit, button, payout)", () => {
     // Manual clock so the button bot can auto-act (heads-up, the button acts first).
     let seq = 0;

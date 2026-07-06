@@ -343,6 +343,11 @@ export class Table {
     if (!this.isHost(byUserId)) throw new Error("only the host can add bots");
     if (this.handInProgress()) throw new Error("wait for the hand to finish before adding a bot");
     this.seatBot(seatNo, style, buyIn);
+    // A bot-only table has no seated human to click "Deal", so once two bots can
+    // play, let the auto-deal loop start the action itself — that's what makes a
+    // "fill the table and watch" spectator game actually run. Human tables are
+    // untouched (they still deal the first hand on a tap).
+    if (!this.hasHumanSeated()) this.scheduleAutoDealIfEnabled();
     this.touch();
   }
 
@@ -663,7 +668,7 @@ export class Table {
     if (!style) return; // seat is no longer a bot — nothing to do
     const la = legalActions(this.hand);
     if (!la) return;
-    this.hand = applyAction(this.hand, decideBotAction(style, la, cryptoRandomInt, BigInt(this.config.bigBlind)));
+    this.hand = applyAction(this.hand, decideBotAction(style, this.hand, la, cryptoRandomInt));
     this.afterEngineStep();
     this.arm();
     this.onChange();

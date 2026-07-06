@@ -24,15 +24,34 @@ export type GameAction = z.infer<typeof GameAction>;
  * A bot's style is encoded in its server-generated userId, so it needs no extra
  * persisted column — the seat's existing userId/name/stack round-trip it.
  */
-export const BotStyle = z.enum(["station", "aggressive", "nit", "random"]);
+export const BotStyle = z.enum(["balanced", "station", "aggressive", "nit", "random"]);
 export type BotStyle = z.infer<typeof BotStyle>;
 
-/** Human-friendly labels for the four bot styles, shared by the lobby + table UI. */
+/** Human-friendly labels for the bot styles, shared by the lobby + table UI. Each
+ *  is a distinct *personality* over one competent baseline: every bot reads its
+ *  actual equity (pot odds + hand strength) — the style only tunes how tight,
+ *  aggressive, and bluffy it plays. "The Reg" is the well-rounded default. */
 export const BOT_STYLE_META: { id: BotStyle; label: string; blurb: string }[] = [
-  { id: "station", label: "Calling Station", blurb: "Calls almost anything, rarely folds" },
-  { id: "aggressive", label: "Maniac", blurb: "Bets and raises relentlessly" },
-  { id: "nit", label: "The Rock", blurb: "Tight — folds unless it's strong" },
-  { id: "random", label: "Wildcard", blurb: "Unpredictable, any legal move" },
+  { id: "balanced", label: "The Reg", blurb: "Solid all-rounder — plays position and pot odds" },
+  { id: "station", label: "Calling Station", blurb: "Loves to call, hates to fold — rarely raises" },
+  { id: "aggressive", label: "Maniac", blurb: "Bets, raises, and bluffs a lot — piles on pressure" },
+  { id: "nit", label: "The Rock", blurb: "Very tight — only puts chips in with a strong hand" },
+  { id: "random", label: "Wildcard", blurb: "Loose and unpredictable — capable of anything" },
+];
+
+/** Fun table personas for computer opponents — a fixed name+emoji pool shared by
+ *  the server (which hands each bot a unique name) and the web (which paints the
+ *  matching emoji onto the bot's avatar disc). Single source of truth so the two
+ *  never drift. Independent of the bot's *style* — the emoji is just identity. */
+export const BOT_PERSONAS: { name: string; emoji: string }[] = [
+  { name: "Rocky", emoji: "🥊" }, { name: "Doyle", emoji: "🤠" }, { name: "Slick", emoji: "🦈" },
+  { name: "Vegas", emoji: "🎰" }, { name: "Lucky", emoji: "🍀" }, { name: "Gus", emoji: "🎩" },
+  { name: "Bluffy", emoji: "😏" }, { name: "Ace", emoji: "🎯" }, { name: "Tilt", emoji: "🤬" },
+  { name: "Ivey", emoji: "🧊" }, { name: "Maverick", emoji: "🕶️" }, { name: "Scotty", emoji: "🥃" },
+  { name: "Cadillac", emoji: "🚗" }, { name: "Fossil", emoji: "🦖" }, { name: "Riva", emoji: "🌊" },
+  { name: "Chips", emoji: "🍟" }, { name: "Nova", emoji: "🌟" }, { name: "Bandit", emoji: "🦝" },
+  { name: "Sushi", emoji: "🍣" }, { name: "Pixel", emoji: "👾" }, { name: "Zen", emoji: "🧘" },
+  { name: "Duchess", emoji: "👑" }, { name: "Turbo", emoji: "🏎️" }, { name: "Yeti", emoji: "❄️" },
 ];
 
 /** Bomb-pot board mode: run only to the flop (then bet normally) or all the way

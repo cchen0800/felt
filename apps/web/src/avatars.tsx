@@ -9,11 +9,22 @@
  * rasterized to a PNG (`renderAvatarPng`) and uploaded through /auth/avatar, so it
  * persists as a real stored image with zero server changes.
  */
+import { BOT_PERSONAS } from "@kig/protocol";
 import { useId } from "react";
 
 export interface AvatarPaint {
   from: string;
   to: string;
+}
+
+/** name → persona emoji, so a bot renders its signature face on every client. */
+const BOT_EMOJI = new Map(BOT_PERSONAS.map((p) => [p.name, p.emoji]));
+const BOT_EMOJIS = BOT_PERSONAS.map((p) => p.emoji);
+
+/** The emoji face for a bot. Known personas keep their signature; any stray name
+ *  still gets a stable, fun emoji so a bot is never a faceless silhouette. */
+export function botEmojiFor(name: string): string {
+  return BOT_EMOJI.get(name) ?? BOT_EMOJIS[hash(name) % BOT_EMOJIS.length]!;
 }
 
 /** Curated gradient pairs — rich and legible on all three table themes. */
@@ -54,11 +65,14 @@ export function PlaceholderAvatar({
   size = 34,
   ring,
   paint,
+  emoji,
 }: {
   name?: string;
   size?: number;
   ring?: boolean;
   paint?: AvatarPaint;
+  /** Bots: render this emoji face on the disc instead of the person silhouette. */
+  emoji?: string;
 }) {
   const p = paint ?? paintForSeed(name);
   const uid = useId().replace(/:/g, ""); // ids must be valid + unique per instance
@@ -83,9 +97,21 @@ export function PlaceholderAvatar({
       </defs>
       <g clipPath={`url(#${clip})`}>
         <rect width="100" height="100" fill={`url(#${grad})`} />
-        {/* head + shoulders, clipped to the disc → a clean silhouette */}
-        <circle cx="50" cy="40" r="16" fill="#fff" fillOpacity="0.95" />
-        <circle cx="50" cy="93" r="30" fill="#fff" fillOpacity="0.95" />
+        {emoji ? (
+          // A softening scrim keeps the colored emoji legible on any gradient.
+          <>
+            <rect width="100" height="100" fill="#000" fillOpacity="0.16" />
+            <text x="50" y="52" textAnchor="middle" dominantBaseline="central" fontSize="56">
+              {emoji}
+            </text>
+          </>
+        ) : (
+          // head + shoulders, clipped to the disc → a clean silhouette
+          <>
+            <circle cx="50" cy="40" r="16" fill="#fff" fillOpacity="0.95" />
+            <circle cx="50" cy="93" r="30" fill="#fff" fillOpacity="0.95" />
+          </>
+        )}
       </g>
     </svg>
   );
