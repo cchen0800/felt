@@ -317,6 +317,12 @@ export function registerGame(app: FastifyInstance, registry: TableRegistry, auth
           return broadcast(tableId);
         }
 
+        case "handHistory": {
+          const { tableId, userId } = requireTable();
+          // Reply only to the asker — the log is per-viewer (isYou) and pull-based.
+          return send(socket, { t: "handLog", tableId, hands: registry.get(tableId)!.historyFor(userId) });
+        }
+
         case "addBot": {
           const { tableId, userId } = requireTable();
           registry.get(tableId)!.addBot(userId, msg.seatNo, msg.style, msg.buyIn);

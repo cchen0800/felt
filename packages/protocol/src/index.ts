@@ -101,6 +101,8 @@ export const ClientMsg = z.discriminatedUnion("t", [
   z.object({ t: z.literal("leave") }),
   z.object({ t: z.literal("startHand") }),
   z.object({ t: z.literal("action"), action: GameAction }),
+  /** Ask for this table's recent completed-hand history (the "previous hands" viewer). */
+  z.object({ t: z.literal("handHistory") }),
   /** Host-only, between hands: seat a bot of `style` at `seatNo`, buying in `buyIn`. */
   z.object({
     t: z.literal("addBot"),
@@ -234,6 +236,41 @@ export const ChatMessage = z.object({
 });
 export type ChatMessage = z.infer<typeof ChatMessage>;
 
+/** One seat's line in a completed hand's history entry. `holeCards` (and the
+ *  derived `handRank`) appear ONLY for players who SHOWED at a contested
+ *  showdown — the same privacy rule as live play, so folded/mucked hands are
+ *  never recorded. `isYou` is computed per-viewer server-side. */
+export const HandLogSeat = z.object({
+  seatNo: z.number(),
+  name: z.string(),
+  avatarUrl: z.string().nullable(),
+  holeCards: z.array(z.string()).length(2).nullable(),
+  handRank: z.string().nullable(),
+  /** Chips this seat won in the hand (0 if they didn't win). */
+  won: z.number(),
+  /** Signed swing for the hand: won − chips put in. */
+  net: z.number(),
+  folded: z.boolean(),
+  isYou: z.boolean(),
+});
+export type HandLogSeat = z.infer<typeof HandLogSeat>;
+
+/** A completed hand as shown in the "previous hands" viewer. */
+export const HandLogEntry = z.object({
+  handNo: z.number(),
+  buttonSeat: z.number(),
+  /** Each run's board (one entry normally, two when the hand was run twice). */
+  boards: z.array(z.array(z.string())),
+  /** Total pot for the hand (chips = cents). */
+  pot: z.number(),
+  /** ≥2 players saw it through — cards were shown. (Uncontested wins reveal none.) */
+  wentToShowdown: z.boolean(),
+  /** This hand's bomb-pot board mode, or null on a normal hand. */
+  bombPot: BombPotMode.nullable(),
+  players: z.array(HandLogSeat),
+});
+export type HandLogEntry = z.infer<typeof HandLogEntry>;
+
 export const TableView = z.object({
   tableId: z.string(),
   name: z.string(),
@@ -339,6 +376,8 @@ export const ServerMsg = z.discriminatedUnion("t", [
   z.object({ t: z.literal("lobby"), tables: z.array(LobbyTableView), players: z.array(PersonView) }),
   z.object({ t: z.literal("created"), tableId: z.string() }),
   z.object({ t: z.literal("table"), view: TableView }),
+  /** Recent completed hands for a table (newest first) — reply to `handHistory`. */
+  z.object({ t: z.literal("handLog"), tableId: z.string(), hands: z.array(HandLogEntry) }),
   /** The table you're watching was closed by its owner — go back to the lobby. */
   z.object({ t: z.literal("closed"), tableId: z.string() }),
   z.object({ t: z.literal("error"), code: z.string(), msg: z.string() }),

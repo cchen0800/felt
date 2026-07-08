@@ -165,7 +165,11 @@ function open() {
   ws.onmessage = (e) => {
     const m = JSON.parse(e.data) as ServerMsg;
     if (m.t === "table") applyTableView(m.view);
-    else if (m.t === "lobby") useStore.setState({ lobby: m.tables, lobbyPeople: m.players, error: null });
+    else if (m.t === "handLog") {
+      // Only accept the log for the table we're actually watching (a late reply
+      // for a table we just left must not leak into the new screen).
+      if (target?.kind === "table" && target.tableId === m.tableId) useStore.setState({ handLog: m.hands });
+    } else if (m.t === "lobby") useStore.setState({ lobby: m.tables, lobbyPeople: m.players, error: null });
     else if (m.t === "created") joinTable(m.tableId); // hop straight into the table we just made
     else if (m.t === "closed") enterLobby(); // the table's owner closed it — back to the lobby
     else if (m.t === "error") {
@@ -213,7 +217,7 @@ export function enterLobby() {
   clearPacing(); // drop any held street view so it can't overwrite the lobby
   rememberTable(null); // an explicit lobby visit is the new landing target
   target = { kind: "lobby" };
-  useStore.setState({ mode: "lobby", view: null, watching: false });
+  useStore.setState({ mode: "lobby", view: null, watching: false, handLog: null });
   send({ t: "lobby" });
 }
 
@@ -267,11 +271,16 @@ export function createTable(cfg: CreateTable) {
 /** Join a specific table by id (identity comes from the session). `watch` shows the
  *  live table as a spectator instead of the buy-in screen until you take a seat. */
 export function joinTable(tableId: string, watch = false) {
+  const switching = target?.kind !== "table" || target.tableId !== tableId;
   target = { kind: "table", tableId };
   rememberTable(tableId);
-  useStore.setState({ tableId, watching: watch });
+  useStore.setState({ tableId, watching: watch, ...(switching ? { handLog: null } : {}) });
   send({ t: "join", tableId });
 }
+
+/** Pull this table's recent-hands log (the "previous hands" viewer). Reply lands
+ *  as a `handLog` message → store.handLog. Cheap enough to call on every open. */
+export const requestHandHistory = () => send({ t: "handHistory" });
 
 export const sit = (seatNo: number, buyIn: number) => send({ t: "sit", seatNo, buyIn });
 export const sendChat = (text: string, kind: "text" | "emoji" = "text") => send({ t: "chat", text, kind });

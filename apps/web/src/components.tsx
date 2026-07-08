@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AnimatePresence, animate, motion, useAnimationControls, useMotionValue, useSpring, useTransform } from "framer-motion";
-import { BOT_STYLE_META, type BotStyle, type LobbyTableView, type SeatView, type TableView } from "@kig/protocol";
-import { act, addBot, bombNext, createTable, deleteTable, joinTable, lastHand, leave, removeBot, runItChoice, sendChat, setActionTime, setAutoDeal, setPaused, setRunItTwice, setStraddle, sit, startHand, straddle, topUp } from "./socket";
+import { BOT_STYLE_META, type BotStyle, type HandLogEntry, type LobbyTableView, type SeatView, type TableView } from "@kig/protocol";
+import { act, addBot, bombNext, createTable, deleteTable, joinTable, lastHand, leave, removeBot, requestHandHistory, runItChoice, sendChat, setActionTime, setAutoDeal, setPaused, setRunItTwice, setStraddle, sit, startHand, straddle, topUp } from "./socket";
 import { claimUsername, logout, uploadAvatar } from "./api";
 import { botEmojiFor, PlaceholderAvatar } from "./avatars";
 import { useStore } from "./store";
@@ -91,6 +91,7 @@ export function PlayingCard({
   tilt = 0,
   delay = 0,
   reveal = false,
+  still = false,
 }: {
   card?: string | null | "back";
   size?: CardSize;
@@ -100,6 +101,9 @@ export function PlayingCard({
   /** Community cards: land face-DOWN then flip face-up (a reveal), instead of
    *  just fading in already showing their face. */
   reveal?: boolean;
+  /** Render without the deal-in animation — a static card (used in the calm,
+   *  scrollable hand-history list where raining cards would be jarring). */
+  still?: boolean;
 }) {
   const d = DIMS[size];
   const base: React.CSSProperties = { width: d.w, height: d.h, borderRadius: d.r, flex: "0 0 auto", position: "relative" };
@@ -115,8 +119,8 @@ export function PlayingCard({
     animate: { opacity: 1, y: 0, scale: 1, rotateZ: tilt },
     transition: { type: "spring" as const, stiffness: 150, damping: 33, mass: 1.15, delay },
   };
-  if (card === "back")
-    return <motion.div {...deal} style={{ ...base, background: "var(--f-back)", border: "1px solid var(--f-back-border)", boxShadow: (size === "lg" ? "var(--f-hero-shadow)" : "var(--f-card-shadow)") + ", inset 0 1px 0 rgba(255,255,255,.14)" }} />;
+  const backStyle: React.CSSProperties = { ...base, transform: tilt ? `rotate(${tilt}deg)` : undefined, background: "var(--f-back)", border: "1px solid var(--f-back-border)", boxShadow: (size === "lg" ? "var(--f-hero-shadow)" : "var(--f-card-shadow)") + ", inset 0 1px 0 rgba(255,255,255,.14)" };
+  if (card === "back") return still ? <div style={backStyle} /> : <motion.div {...deal} style={backStyle} />;
 
   const rank = card[0] === "T" ? "10" : card[0];
   const red = card[1] === "h" || card[1] === "d";
@@ -162,6 +166,13 @@ export function PlayingCard({
       </motion.div>
     );
   }
+
+  if (still)
+    return (
+      <div style={{ ...base, ...faceStyle, transform: tilt ? `rotate(${tilt}deg)` : undefined }}>
+        {face}
+      </div>
+    );
 
   return (
     <motion.div {...deal} style={{ ...base, ...faceStyle }}>
@@ -3646,6 +3657,165 @@ export function PrimaryBtn({ label, onClick, grow, disabled, pill }: { label: st
     >
       {label}
     </motion.button>
+  );
+}
+
+// ---------------- previous hands (history viewer) ----------------
+
+/** A static (non-dealt) row of small cards — the board on a history row. */
+function MiniBoard({ cards }: { cards: string[] }) {
+  if (!cards.length) return <span style={{ fontSize: 12, color: "var(--f-faint)" }}>preflop</span>;
+  return (
+    <div style={{ display: "flex", gap: 3 }}>
+      {cards.map((c, i) => (
+        <PlayingCard key={i} card={c} size="sm" still />
+      ))}
+    </div>
+  );
+}
+
+/** A signed money delta, coloured up (green) / down (red) / flat (muted). */
+function NetTag({ net }: { net: number }) {
+  const color = net > 0 ? "var(--f-up)" : net < 0 ? "var(--f-danger)" : "var(--f-faint)";
+  return <span style={{ fontFamily: "var(--f-num-font)", fontWeight: 700, fontSize: 13, color }}>{signedUsd(net)}</span>;
+}
+
+/** One collapsed/expandable hand in the history list. Collapsed shows the hand
+ *  number, board and the winner line; tapping reveals the shown cards + nets. */
+function HandRow({ h, open, onToggle }: { h: HandLogEntry; open: boolean; onToggle: () => void }) {
+  const winners = h.players.filter((p) => p.won > 0);
+  const winLabel = winners.length
+    ? winners.map((w) => `${w.isYou ? "You" : w.name} +${usd(w.won)}`).join("   ·   ")
+    : "No winner";
+  // Contested showdown: everyone who showed, winners first. Uncontested: nobody
+  // showed — we just name the winner (cards were never exposed, same as live).
+  const shown = h.players.filter((p) => p.holeCards).sort((a, b) => b.won - a.won || a.seatNo - b.seatNo);
+
+  return (
+    <motion.div layout="position" style={{ background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 14, overflow: "hidden" }}>
+      <motion.button
+        layout="position"
+        whileTap={tap}
+        onClick={onToggle}
+        style={{ display: "flex", flexDirection: "column", gap: 8, width: "100%", background: "transparent", border: "none", color: "var(--f-ink)", cursor: "pointer", padding: "12px 14px", textAlign: "left" }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <span style={{ fontFamily: "var(--f-num-font)", fontSize: 13, fontWeight: 700, color: "var(--f-faint)", flex: "none" }}>#{h.handNo}</span>
+          {h.bombPot && <BombBadge mode={h.bombPot} />}
+          <div style={{ flex: 1, minWidth: 0, overflowX: "auto" }}>
+            <MiniBoard cards={h.boards[0] ?? []} />
+          </div>
+          <span style={{ fontFamily: "var(--f-num-font)", fontSize: 14, fontWeight: 700, color: "var(--f-accent)", flex: "none" }}>{usd(h.pot)}</span>
+          <motion.span animate={{ rotate: open ? 90 : 0 }} transition={quick} style={{ fontSize: 16, color: "var(--f-faint)", flex: "none", lineHeight: 1 }}>
+            ›
+          </motion.span>
+        </div>
+        <div style={{ fontSize: 12.5, color: "var(--f-muted)", fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          {winLabel}
+          {!h.wentToShowdown && <span style={{ color: "var(--f-faint)", fontWeight: 500 }}> · no showdown</span>}
+        </div>
+      </motion.button>
+
+      <AnimatePresence initial={false}>
+        {open && (
+          <motion.div
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: "auto", opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={smooth}
+            style={{ overflow: "hidden" }}
+          >
+            <div style={{ padding: "2px 14px 14px", display: "flex", flexDirection: "column", gap: 12, borderTop: "1px solid var(--f-surface-border)" }}>
+              {/* Run-it-twice: label each board; otherwise the single board sits above. */}
+              {h.boards.length > 1 && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 8, paddingTop: 12 }}>
+                  {h.boards.map((b, i) => (
+                    <div key={i} style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                      <span style={{ fontSize: 10.5, fontWeight: 700, letterSpacing: 0.6, color: "var(--f-faint)", width: 44, flex: "none" }}>RUN {i + 1}</span>
+                      <MiniBoard cards={b} />
+                    </div>
+                  ))}
+                </div>
+              )}
+              {shown.length ? (
+                <div style={{ display: "flex", flexDirection: "column", gap: 10, paddingTop: h.boards.length > 1 ? 0 : 12 }}>
+                  {shown.map((p) => (
+                    <div key={p.seatNo} style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                      <Avatar name={p.name} url={p.avatarUrl} size={26} />
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ fontSize: 13, fontWeight: 700, color: p.isYou ? "var(--f-accent)" : "var(--f-ink)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          {p.isYou ? "You" : p.name}
+                          {p.won > 0 && <span style={{ fontSize: 11, color: "var(--f-faint)", fontWeight: 600 }}> · winner</span>}
+                        </div>
+                        {p.handRank && <div style={{ fontSize: 11, color: "var(--f-faint)" }}>{p.handRank}</div>}
+                      </div>
+                      <div style={{ display: "flex", gap: 3, flex: "none" }}>
+                        {p.holeCards!.map((c, i) => (
+                          <PlayingCard key={i} card={c} size="sm" still />
+                        ))}
+                      </div>
+                      <div style={{ width: 58, textAlign: "right", flex: "none" }}>
+                        <NetTag net={p.net} />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div style={{ fontSize: 12.5, color: "var(--f-faint)", paddingTop: 12 }}>
+                  Won without a showdown — no cards shown.
+                </div>
+              )}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </motion.div>
+  );
+}
+
+/** The "previous hands" viewer — a scrollable list of completed hands pulled from
+ *  the server on open (and refreshed as each new hand finishes). Each row expands
+ *  to reveal the cards that were SHOWN (folded/mucked hands stay hidden, same as
+ *  live play), the board(s), best hand, and each player's net for the hand. */
+export function HandHistory({ view, desktop = false }: { view: TableView; desktop?: boolean }) {
+  const hands = useStore((s) => s.handLog);
+  const [open, setOpen] = useState<number | null>(null);
+  // Pull on open, and refresh whenever a new hand completes while we're looking.
+  useEffect(() => {
+    requestHandHistory();
+  }, [view.handNo]);
+
+  const empty = (msg: string) => <div style={{ color: "var(--f-faint)", fontSize: 14, textAlign: "center", padding: "48px 0" }}>{msg}</div>;
+  const list =
+    hands === null
+      ? empty("Loading…")
+      : hands.length === 0
+        ? empty("No hands yet — they'll show up here as you play.")
+        : (
+          <div style={{ display: "flex", flexDirection: "column", gap: 9 }}>
+            {hands.map((h) => (
+              <HandRow key={h.handNo} h={h} open={open === h.handNo} onToggle={() => setOpen((o) => (o === h.handNo ? null : h.handNo))} />
+            ))}
+          </div>
+        );
+
+  const heading = <div style={{ fontSize: desktop ? 26 : 22, fontWeight: 800, letterSpacing: -0.5 }}>Previous hands</div>;
+
+  if (desktop) {
+    return (
+      <div style={{ flex: 1, position: "relative", zIndex: 2, display: "flex", flexDirection: "column", alignItems: "center", padding: "8px 44px calc(24px + env(safe-area-inset-bottom))", overflow: "auto" }}>
+        <div style={{ width: "100%", maxWidth: 720, display: "flex", flexDirection: "column", gap: 18 }}>
+          {heading}
+          {list}
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div style={{ flex: 1, position: "relative", zIndex: 2, padding: "8px 20px calc(24px + env(safe-area-inset-bottom))", overflowY: "auto", display: "flex", flexDirection: "column", gap: 16 }}>
+      {heading}
+      {list}
+    </div>
   );
 }
 

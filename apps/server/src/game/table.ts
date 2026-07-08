@@ -12,7 +12,7 @@ import {
   type HandState,
   type LegalActions,
 } from "@kig/engine";
-import type { BombPotMode, BotStyle, LegalView, LobbyTableView as LobbyView, SeatView, SettleView, TableView } from "@kig/protocol";
+import type { BombPotMode, BotStyle, HandLogEntry, LegalView, LobbyTableView as LobbyView, SeatView, SettleView, TableView } from "@kig/protocol";
 import { realClock, type Clock, type TimerHandle } from "./clock";
 import { botName, botUserId, decideBotAction, parseBot } from "./botPolicy";
 import { InMemoryGameStore, type GameStore, type HandArchive, type TableSnapshot } from "./gameStore";
@@ -74,6 +74,25 @@ const RUNOUT_OFFER_MS = 15_000;
 
 const n = (b: bigint): number => Number(b);
 
+/** How many recent hands the in-memory "previous hands" log keeps per table. */
+const HAND_LOG_CAP = 60;
+
+/** A completed hand's log seat, as held server-side. Mirrors the wire
+ *  `HandLogSeat` plus the occupant's `userId` (never sent — used to flag "you"
+ *  per viewer in `historyFor`). */
+interface StoredHandSeat {
+  seatNo: number;
+  userId: string;
+  name: string;
+  avatarUrl: string | null;
+  holeCards: [string, string] | null;
+  handRank: string | null;
+  won: number;
+  net: number;
+  folded: boolean;
+}
+type StoredHand = Omit<HandLogEntry, "players"> & { players: StoredHandSeat[] };
+
 /** Config field fallbacks for tables created before these fields existed. */
 const tableName = (c: TableConfig, id: string): string => c.name ?? (id === "main" ? "Main Table" : id);
 const minBuyIn = (c: TableConfig): number => c.minBuyIn ?? 1;
@@ -123,6 +142,12 @@ export class Table {
   private avatarUrls = new Map<string, string | null>(); // userId -> avatar URL; kept alongside names for departed players
   private lastPayouts: Record<number, bigint> | null = null;
   private reveal = new Set<number>();
+  /** In-memory log of recent completed hands for the "previous hands" viewer.
+   *  Newest is pushed last; capped to the most recent HAND_LOG_CAP. Each seat
+   *  keeps the occupant's userId (server-only) so `historyFor` can flag "you"
+   *  per viewer; only SHOWN cards are stored (same privacy rule as live play).
+   *  Lives only in memory — a session's history, dropped on process restart. */
+  private handLog: StoredHand[] = [];
 
   // --- Phase-2 action features ---
   /** A bomb pot the host has armed for the NEXT hand (board mode), or null. */
@@ -797,6 +822,10 @@ export class Table {
     const handPot = h.players.reduce((a, p) => a + p.committedTotal, 0n);
     if (handPot > this.biggestPot) this.biggestPot = handPot;
 
+    // Snapshot the finished hand into the in-memory "previous hands" log (the
+    // reveal set is already populated above, so only shown cards are captured).
+    this.recordHand(h, handPot);
+
     // Hand completion is the durable checkpoint: archive the finished hand, then
     // persist the new seat stacks + hand number. (Only completed hands are ever
     // written — a mid-hand crash resumes from the previous checkpoint.)
@@ -816,6 +845,56 @@ export class Table {
     this.onPersist();
     // If the host left auto-deal on, queue the next hand (unless paused/ended/short-handed).
     this.scheduleAutoDealIfEnabled();
+  }
+
+  /** Capture a just-completed hand into the in-memory log. Only cards that were
+   *  SHOWN (in `this.reveal`) are stored — folded/mucked hands stay secret, the
+   *  same as live play. Idempotent per hand number. */
+  private recordHand(h: HandState, pot: bigint): void {
+    if (this.handLog.length && this.handLog[this.handLog.length - 1]!.handNo === this.handNo) return;
+    const wentToShowdown = h.players.filter((p) => p.status !== "folded").length > 1;
+    const src = h.boards.length ? h.boards : h.board.length ? [h.board] : [];
+    const boards = src.map((b) => b.map((c) => `${c}`));
+    const rankBoard = boards[0] ?? [];
+    const players: StoredHandSeat[] = h.players.map((p) => {
+      const seat = this.seats.get(p.seat);
+      const shown = this.reveal.has(p.seat) && p.status !== "folded" && p.holeCards !== null;
+      const holeCards: [string, string] | null = shown && p.holeCards ? [p.holeCards[0], p.holeCards[1]] : null;
+      const handRank = holeCards && rankBoard.length >= 3 ? evaluate7([...holeCards, ...rankBoard] as Card[]).name : null;
+      const won = n(h.payouts[p.seat] ?? 0n);
+      return {
+        seatNo: p.seat,
+        userId: this.handUsers.get(p.seat) ?? seat?.userId ?? "",
+        name: seat?.name ?? `Seat ${p.seat + 1}`,
+        avatarUrl: seat?.avatarUrl ?? null,
+        holeCards,
+        handRank,
+        won,
+        net: won - n(p.committedTotal),
+        folded: p.status === "folded",
+      };
+    });
+    this.handLog.push({ handNo: this.handNo, buttonSeat: this.buttonSeat!, boards, pot: n(pot), wentToShowdown, bombPot: h.bombPot ? h.bombPot.mode : null, players });
+    if (this.handLog.length > HAND_LOG_CAP) this.handLog.splice(0, this.handLog.length - HAND_LOG_CAP);
+  }
+
+  /** Recent completed hands for the "previous hands" viewer, NEWEST FIRST, with
+   *  `isYou` resolved for this viewer. Cards are already limited to what showed. */
+  historyFor(userId: string): HandLogEntry[] {
+    const out: HandLogEntry[] = [];
+    for (let i = this.handLog.length - 1; i >= 0; i--) {
+      const hnd = this.handLog[i]!;
+      out.push({
+        handNo: hnd.handNo,
+        buttonSeat: hnd.buttonSeat,
+        boards: hnd.boards,
+        pot: hnd.pot,
+        wentToShowdown: hnd.wentToShowdown,
+        bombPot: hnd.bombPot,
+        players: hnd.players.map(({ userId: uid, ...rest }) => ({ ...rest, isYou: !!userId && uid === userId })),
+      });
+    }
+    return out;
   }
 
   legalFor(userId: string): LegalActions | null {

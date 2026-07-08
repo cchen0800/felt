@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { claimUsername, fetchMe, GOOGLE_LOGIN_URL, uploadAvatar } from "./api";
-import { CreateForm, Dock, Home, HostControls, OvalTable, PrimaryBtn, SeatPicker, SessionSummary, Settings, Settle, SimpleTable, TableChat } from "./components";
+import { CreateForm, Dock, HandHistory, Home, HostControls, OvalTable, PrimaryBtn, SeatPicker, SessionSummary, Settings, Settle, SimpleTable, TableChat } from "./components";
 import { AVATAR_PAINTS, paintIdxForSeed, PlaceholderAvatar, renderAvatarPng } from "./avatars";
 import { connect, deleteTable, landing, requestLobby } from "./socket";
 import { useStore } from "./store";
@@ -10,7 +10,7 @@ import { loadThemeId, setTheme, type ThemeId } from "./themes";
 import { loadLayout, setLayout, type LayoutPref } from "./layout";
 
 /** The overlay screens layered on top of the lobby/table. */
-type Screen = "table" | "settings" | "settle" | "host" | "summary" | "config";
+type Screen = "table" | "settings" | "settle" | "host" | "summary" | "config" | "hands";
 
 export function App() {
   const { view, me, mode, watching } = useStore();
@@ -88,7 +88,7 @@ function AppShell({
 }) {
   const inLobby = mode === "lobby";
   const seated = !!view && view.youSeat !== null;
-  const subScreen = screen === "settings" || screen === "host" || screen === "summary" || screen === "settle" || screen === "config";
+  const subScreen = screen === "settings" || screen === "host" || screen === "summary" || screen === "settle" || screen === "config" || screen === "hands";
 
   // "Done — close session" ends the table. The host deletes it — the server then
   // pushes {t:"closed"} to everyone, bouncing all seated players to the lobby — and
@@ -104,7 +104,9 @@ function AppShell({
   const screenKey =
     screen === "settings"
       ? "settings"
-      : screen === "config"
+      : screen === "hands"
+        ? "hands"
+        : screen === "config"
         ? "config"
         : screen === "summary"
           ? "summary"
@@ -137,6 +139,8 @@ function AppShell({
       <Settings current={theme} onPick={pickTheme} layout={layout} onPickLayout={pickLayout} view={view} desktop={desktop} />
     ) : screen === "config" ? (
       <CreateForm desktop={desktop} onDone={() => setScreen("table")} />
+    ) : screen === "hands" && view ? (
+      <HandHistory view={view} desktop={desktop} />
     ) : screen === "summary" && view ? (
       <SessionSummary view={view} desktop={desktop} onSettle={() => setScreen("settle")} />
     ) : screen === "settle" && view ? (
@@ -168,6 +172,7 @@ function AppShell({
         subScreen={subScreen}
         onExit={() => setScreen("table")}
         onOpenSettings={() => setScreen("settings")}
+        onHands={!subScreen && !inLobby && !!view && (seated || watching) ? () => setScreen("hands") : undefined}
         onHost={!subScreen && seated && view?.isHost ? () => setScreen("host") : undefined}
         tableLabel={inLobby ? "Lobby" : (view?.name ?? "Table")}
         onBackToLobby={inLobby || subScreen ? undefined : () => requestLobby()}
@@ -211,6 +216,7 @@ function TopBar({
   subScreen,
   onExit,
   onOpenSettings,
+  onHands,
   onHost,
   tableLabel,
   onBackToLobby,
@@ -218,6 +224,7 @@ function TopBar({
   subScreen: boolean;
   onExit: () => void;
   onOpenSettings: () => void;
+  onHands?: () => void;
   onHost?: () => void;
   tableLabel: string;
   onBackToLobby?: () => void;
@@ -251,6 +258,11 @@ function TopBar({
         </div>
       </div>
       <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+        {onHands && (
+          <motion.button whileTap={tap} onClick={onHands} aria-label="Previous hands" style={{ display: "flex", alignItems: "center", gap: 5, height: 30, borderRadius: 99, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", color: "var(--f-muted)", cursor: "pointer", fontSize: 11, fontWeight: 800, letterSpacing: 0.5, padding: "0 12px", whiteSpace: "nowrap" }}>
+            <span style={{ fontSize: 12, lineHeight: 1 }}>↺</span> HANDS
+          </motion.button>
+        )}
         {onHost && (
           <motion.button whileTap={tap} onClick={onHost} aria-label="Host controls" style={{ height: 30, borderRadius: 99, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", color: "var(--f-accent)", cursor: "pointer", fontSize: 11, fontWeight: 800, letterSpacing: 0.5, padding: "0 12px", whiteSpace: "nowrap" }}>
             HOST

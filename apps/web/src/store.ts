@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { LobbyTableView, PersonView, TableView } from "@kig/protocol";
+import type { HandLogEntry, LobbyTableView, PersonView, TableView } from "@kig/protocol";
 import type { Me } from "./api";
 
 export type Status = "connecting" | "online" | "offline";
@@ -26,6 +26,9 @@ interface State {
   /** Armed while waiting on others: auto-check when your turn opens (or fold if
    *  facing a bet). Cleared on use, on a manual action, and at every new hand. */
   preselect: "checkfold" | null;
+  /** Recent completed hands (newest first) for the "previous hands" viewer.
+   *  Pulled on demand from the server; null until first fetched, cleared on exit. */
+  handLog: HandLogEntry[] | null;
   set: (p: Partial<State>) => void;
 }
 
@@ -41,5 +44,6 @@ export const useStore = create<State>((set) => ({
   betTray: false,
   watching: false,
   preselect: null,
+  handLog: null,
   set,
 }));

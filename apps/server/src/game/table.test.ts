@@ -94,6 +94,85 @@ describe("full hand settles chips back to seats + reveals at showdown", () => {
   });
 });
 
+describe("hand history — the previous-hands log", () => {
+  it("records a contested showdown with shown cards, ranks and nets (newest first, per-viewer)", () => {
+    const deck = deckWith([
+      "2c", "3h", "As", "7d", "8c", "Ks", // holes: seat1=2c7d, seat2=3h8c, seat0=AsKs
+      "4d", "Qs", "Js", "Ts", "5c", "2d", "6c", "9h", // board → Qs Js Ts 2d 9h
+    ]);
+    const t = new Table("t1", cfg, stub);
+    t.sit("u0", "Alice", 0, 100);
+    t.sit("u1", "Bob", 1, 100);
+    t.sit("u2", "Cara", 2, 100);
+    t.startHand("u0", deck);
+    t.act("u0", { kind: "call" });
+    t.act("u1", { kind: "call" });
+    t.act("u2", { kind: "check" });
+    for (let street = 0; street < 3; street++) {
+      t.act("u1", { kind: "check" });
+      t.act("u2", { kind: "check" });
+      t.act("u0", { kind: "check" });
+    }
+
+    const log = t.historyFor("u1");
+    expect(log).toHaveLength(1);
+    const h = log[0]!;
+    expect(h.handNo).toBe(1);
+    expect(h.pot).toBe(6);
+    expect(h.wentToShowdown).toBe(true);
+    expect(h.boards).toHaveLength(1);
+    expect(h.boards[0]).toEqual(["Qs", "Js", "Ts", "2d", "9h"]);
+
+    const alice = h.players.find((p) => p.seatNo === 0)!;
+    expect(alice.holeCards).toEqual(["As", "Ks"]); // she showed
+    expect(alice.handRank).toBe("Straight Flush"); // A-K-Q-J-T all spades
+    expect(alice.won).toBe(6);
+    expect(alice.net).toBe(4); // won 6, put in 2
+    expect(alice.isYou).toBe(false); // viewer is u1 (Bob)
+
+    const bob = h.players.find((p) => p.seatNo === 1)!;
+    expect(bob.holeCards).toEqual(["2c", "7d"]);
+    expect(bob.won).toBe(0);
+    expect(bob.net).toBe(-2);
+    expect(bob.isYou).toBe(true); // this log was built for u1
+  });
+
+  it("never records cards when the hand ends uncontested (privacy, same as live)", () => {
+    const t = new Table("t1", cfg, stub);
+    t.sit("u0", "Alice", 0, 100);
+    t.sit("u1", "Bob", 1, 100);
+    t.sit("u2", "Cara", 2, 100);
+    t.startHand("u0", deckWith([]));
+    // seat0 (UTG) folds, seat1 (SB) folds → seat2 (BB) wins the blinds uncontested.
+    t.act("u0", { kind: "fold" });
+    t.act("u1", { kind: "fold" });
+
+    const h = t.historyFor("u2")[0]!;
+    expect(h.wentToShowdown).toBe(false);
+    // NOBODY's cards are ever exposed on an uncontested win — not even the winner's.
+    expect(h.players.every((p) => p.holeCards === null)).toBe(true);
+    const winner = h.players.find((p) => p.won > 0)!;
+    expect(winner.seatNo).toBe(2);
+    expect(winner.net).toBe(1); // won the 3 pot, had 2 in as the BB
+  });
+
+  it("keeps hands newest-first across a session", () => {
+    const t = new Table("t1", cfg, stub);
+    t.sit("u0", "Alice", 0, 100);
+    t.sit("u1", "Bob", 1, 100);
+    const foldToWin = () => {
+      t.startHand("u0");
+      // heads-up: button (u0/u1 alternating) posts SB and acts first — just fold it.
+      t.act(t.hand!.toAct === 0 ? "u0" : "u1", { kind: "fold" });
+    };
+    t.startHand("u0", deckWith([]));
+    t.act("u0", { kind: "fold" });
+    foldToWin();
+    const log = t.historyFor("u0");
+    expect(log.map((h) => h.handNo)).toEqual([2, 1]); // newest first
+  });
+});
+
 describe("settlement after a hand", () => {
   it("nets each player against their buy-in and minimizes transfers", () => {
     const deck = deckWith([
