@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AnimatePresence, animate, motion, useAnimationControls, useMotionValue, useSpring, useTransform } from "framer-motion";
 import { BOT_STYLE_META, type BotStyle, type HandLogEntry, type LobbyTableView, type SeatView, type TableView } from "@kig/protocol";
-import { act, addBot, bombNext, createTable, deleteTable, joinTable, lastHand, leave, removeBot, requestHandHistory, runItChoice, sendChat, setActionTime, setAutoDeal, setPaused, setRunItTwice, setStraddle, sit, startHand, straddle, topUp } from "./socket";
+import { act, addBot, bombNext, createTable, deleteTable, joinTable, lastHand, leave, removeBot, requestHandHistory, runItChoice, sendChat, setActionTime, setAutoDeal, setPaused, setRunItTwice, setStraddle, showCards, sit, startHand, straddle, topUp } from "./socket";
 import { claimUsername, logout, uploadAvatar } from "./api";
 import { botEmojiFor, PlaceholderAvatar } from "./avatars";
 import { useStore } from "./store";
@@ -697,8 +697,8 @@ export function SeatPod({ s, deadlineTs, serverNow, won, dealIndex = 0, desktop 
               <motion.div key="cards" exit={{ opacity: 0, y: 26, scale: 0.55, rotateZ: 7, transition: { duration: 0.55, ease } }} style={{ position: "absolute", inset: 0, display: "flex", gap: 2 }}>
                 {s.holeCards ? (
                   <>
-                    <PlayingCard card={s.holeCards[0]} size={cardSize} delay={base} />
-                    <PlayingCard card={s.holeCards[1]} size={cardSize} delay={base + CARD_GAP} />
+                    <PlayingCard card={s.holeCards[0] ?? "back"} size={cardSize} delay={base} />
+                    <PlayingCard card={s.holeCards[1] ?? "back"} size={cardSize} delay={base + CARD_GAP} />
                   </>
                 ) : (
                   <>
@@ -1291,6 +1291,41 @@ function RunoutPrompt({ view, desktop = false }: { view: TableView; desktop?: bo
   );
 }
 
+/** Between-hands control to voluntarily flash your hole card(s) after a fold or an
+ *  uncontested win — tap a card to reveal just that one, or "Show both". Each shows
+ *  to the whole table and lands in the hand history. Cards already public are dimmed. */
+function ShowCardsControl({ hero }: { hero: SeatView }) {
+  const cards = hero.holeCards;
+  const shown = hero.shown;
+  if (!cards || !shown) return null;
+  const bothShown = shown[0] && shown[1];
+  const noneShown = !shown[0] && !shown[1];
+  return (
+    <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={snappy} style={{ display: "flex", alignItems: "center", gap: 8 }}>
+      <span style={{ fontSize: 11, fontWeight: 800, letterSpacing: 0.6, color: "var(--f-faint)" }}>SHOW</span>
+      <div style={{ display: "flex", gap: 5 }}>
+        {[0, 1].map((i) => (
+          <motion.button
+            key={i}
+            whileTap={shown[i] ? undefined : tap}
+            disabled={shown[i]}
+            onClick={() => showCards(i === 0 ? "first" : "second")}
+            aria-label={shown[i] ? `Card ${i + 1} shown` : `Show card ${i + 1}`}
+            style={{ padding: 0, border: "none", background: "transparent", cursor: shown[i] ? "default" : "pointer", borderRadius: 8, opacity: shown[i] ? 0.5 : 1, lineHeight: 0 }}
+          >
+            <PlayingCard card={cards[i] ?? "back"} size="sm" still />
+          </motion.button>
+        ))}
+      </div>
+      {!bothShown && (
+        <motion.button whileTap={tap} onClick={() => showCards("both")} style={{ height: 30, borderRadius: 99, padding: "0 13px", background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", color: "var(--f-ink)", fontSize: 12, fontWeight: 700, cursor: "pointer", whiteSpace: "nowrap" }}>
+          {noneShown ? "Show both" : "Show other"}
+        </motion.button>
+      )}
+    </motion.div>
+  );
+}
+
 export function Dock({ view, onSettle, onSummary, desktop = false }: { view: TableView; onSettle?: () => void; onSummary?: () => void; desktop?: boolean }) {
   const [raising, setRaising] = useState(false);
   const [amt, setAmt] = useState(0);
@@ -1364,6 +1399,9 @@ export function Dock({ view, onSettle, onSummary, desktop = false }: { view: Tab
           })
           .join("   ·   ")
       : "Hand complete";
+    // You may flash your hand after a fold / uncontested win — i.e. you were dealt
+    // in (you can see your own cards) and at least one isn't already public.
+    const canShow = !!me?.holeCards && !!me.shown && (!me.shown[0] || !me.shown[1]);
     // The between-hands action: any seated player can deal (not host-only) so the
     // table never stalls; else see-results or a "need 2 players" note. When auto-deal
     // is on the next hand comes on its own, but the button still lets you skip the wait.
@@ -1380,9 +1418,10 @@ export function Dock({ view, onSettle, onSummary, desktop = false }: { view: Tab
       return (
         <DockWrap desktop>
           <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 22, width: "100%" }}>
-            <motion.span initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={snappy} style={{ fontSize: 14, fontWeight: 600, color: "var(--f-muted)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: 340 }}>
+            <motion.span initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={snappy} style={{ fontSize: 14, fontWeight: 600, color: "var(--f-muted)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", maxWidth: 300 }}>
               {winLabel}
             </motion.span>
+            {canShow && <ShowCardsControl hero={me!} />}
             {awardSettled && (
               <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={smooth} style={{ display: "flex", alignItems: "center", gap: 12 }}>
                 {betweenAction}
@@ -1395,9 +1434,14 @@ export function Dock({ view, onSettle, onSummary, desktop = false }: { view: Tab
     }
     return (
       <DockWrap>
-        <motion.div initial={{ opacity: 0, scale: 0.9, y: 6 }} animate={{ opacity: 1, scale: 1, y: 0 }} transition={snappy} style={{ textAlign: "center", fontSize: 14, color: "var(--f-muted)", marginBottom: 12 }}>
+        <motion.div initial={{ opacity: 0, scale: 0.9, y: 6 }} animate={{ opacity: 1, scale: 1, y: 0 }} transition={snappy} style={{ textAlign: "center", fontSize: 14, color: "var(--f-muted)", marginBottom: canShow ? 10 : 12 }}>
           {winLabel}
         </motion.div>
+        {canShow && (
+          <div style={{ display: "flex", justifyContent: "center", marginBottom: 12 }}>
+            <ShowCardsControl hero={me!} />
+          </div>
+        )}
         {awardSettled && (
           <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={smooth}>
             {view.sessionEnded ? (
@@ -2884,6 +2928,7 @@ const THEME_PREVIEW: Record<ThemeId, { bg: string; ring: string }> = {
   dusk: { bg: "radial-gradient(120% 90% at 50% 8%,#3a1546,#0c0716)", ring: "#ff8a4c" },
   terminal: { bg: "radial-gradient(120% 90% at 50% 0%,#04140a,#000000)", ring: "#34e78c" },
   sandstone: { bg: "#f4ecdb", ring: "#c1663a" },
+  marin: { bg: "url('/marin/field.jpeg') center/cover, radial-gradient(120% 90% at 50% 4%,#4a123a,#12040e)", ring: "#ff5fa2" },
 };
 
 /** One theme as a preview card (swatch + name + check) for the Appearance grid. */
@@ -3751,7 +3796,7 @@ function HandRow({ h, open, onToggle }: { h: HandLogEntry; open: boolean; onTogg
                       </div>
                       <div style={{ display: "flex", gap: 3, flex: "none" }}>
                         {p.holeCards!.map((c, i) => (
-                          <PlayingCard key={i} card={c} size="sm" still />
+                          <PlayingCard key={i} card={c ?? "back"} size="sm" still />
                         ))}
                       </div>
                       <div style={{ width: 58, textAlign: "right", flex: "none" }}>
@@ -3816,6 +3861,183 @@ export function HandHistory({ view, desktop = false }: { view: TableView; deskto
       {heading}
       {list}
     </div>
+  );
+}
+
+// ---------------- chat sidebar (full history drawer) ----------------
+
+/** A small stacked-lines-in-a-bubble glyph for the chat-history toggle — distinct
+ *  from the reactions 💬 so the two buttons read as different tools. */
+function ChatLogIcon() {
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v9A1.5 1.5 0 0 1 18.5 16H9l-4 3.5V16H5.5A1.5 1.5 0 0 1 4 14.5v-9Z" stroke="currentColor" strokeWidth="1.7" strokeLinejoin="round" />
+      <path d="M7.5 8h9M7.5 11h6" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+/** One message line in the chat drawer. Own messages hug the right in an accent
+ *  bubble; others sit left with the sender's avatar. Emoji reactions render as a
+ *  big glyph with no bubble (matching how they float on the felt). */
+function ChatRow({ m }: { m: TableView["chat"][number] }) {
+  const mine = m.isYou;
+  if (m.kind === "emoji") {
+    return (
+      <div style={{ display: "flex", flexDirection: "column", alignItems: mine ? "flex-end" : "flex-start", gap: 2 }}>
+        <span style={{ fontSize: 11, color: "var(--f-faint)", padding: "0 4px" }}>{mine ? "You" : m.name}</span>
+        <span style={{ fontSize: 30, lineHeight: 1 }}>{m.text}</span>
+      </div>
+    );
+  }
+  return (
+    <div style={{ display: "flex", gap: 8, flexDirection: mine ? "row-reverse" : "row", alignItems: "flex-end" }}>
+      {!mine && <Avatar name={m.name} url={m.avatarUrl} size={26} />}
+      <div style={{ maxWidth: "78%", display: "flex", flexDirection: "column", alignItems: mine ? "flex-end" : "flex-start", gap: 2 }}>
+        {!mine && <span style={{ fontSize: 11, color: "var(--f-faint)", padding: "0 2px" }}>{m.name}</span>}
+        <div style={{ padding: "7px 11px", borderRadius: 14, fontSize: 13.5, lineHeight: 1.35, wordBreak: "break-word", background: mine ? "var(--f-accent)" : "var(--f-surface)", color: mine ? "var(--f-accent-ink)" : "var(--f-ink)", border: mine ? "none" : "1px solid var(--f-surface-border)", borderBottomRightRadius: mine ? 4 : 14, borderBottomLeftRadius: mine ? 14 : 4 }}>
+          {m.text}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** The chat sidebar: a slide-in right drawer with the FULL recent message log
+ *  (view.chat) plus a compose box — the persistent counterpart to the ephemeral
+ *  seat bubbles + the floating reactions button (TableChat). Its toggle sits to
+ *  the left of the reactions button; both hide while the bet tray is open. */
+export function ChatSidebar({ view, desktop = false }: { view: TableView; desktop?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState("");
+  const betTray = useStore((s) => s.betTray);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const chat = view.chat ?? [];
+
+  // Keep the log pinned to the newest message when opening or on a new arrival.
+  useEffect(() => {
+    if (open && scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+  }, [open, chat.length]);
+
+  const send = () => {
+    const t = text.trim();
+    if (!t) return;
+    sendChat(t, "text");
+    setText("");
+  };
+
+  const right = desktop ? 24 : 14;
+  const btnBottom = desktop ? 124 : "calc(94px + env(safe-area-inset-bottom))";
+
+  return (
+    <>
+      <motion.button
+        animate={{ opacity: betTray ? 0 : 1 }}
+        transition={quick}
+        whileTap={tap}
+        onClick={() => setOpen((o) => !o)}
+        aria-label="Chat history"
+        style={{ position: "absolute", bottom: btnBottom, right: right + 52, zIndex: 7, width: 44, height: 44, borderRadius: 99, background: open ? "var(--f-accent)" : "var(--f-surface)", border: open ? "none" : "1px solid var(--f-surface-border)", color: open ? "var(--f-accent-ink)" : "var(--f-ink)", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", boxShadow: "0 4px 14px rgba(0,0,0,.35)", pointerEvents: betTray ? "none" : "auto" }}
+      >
+        <ChatLogIcon />
+      </motion.button>
+
+      <AnimatePresence>
+        {open && (
+          <>
+            <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} onClick={() => setOpen(false)} style={{ position: "absolute", inset: 0, zIndex: 8, background: "rgba(0,0,0,.34)" }} />
+            <motion.div
+              initial={{ x: "100%" }}
+              animate={{ x: 0 }}
+              exit={{ x: "100%" }}
+              transition={smooth}
+              style={{ position: "absolute", top: 0, right: 0, bottom: 0, zIndex: 9, width: desktop ? 340 : "86%", maxWidth: 380, background: "var(--f-elevated)", borderLeft: "1px solid var(--f-surface-border)", display: "flex", flexDirection: "column", boxShadow: "-18px 0 46px rgba(0,0,0,.5)" }}
+            >
+              <div style={{ padding: "calc(16px + env(safe-area-inset-top)) 16px 12px", borderBottom: "1px solid var(--f-surface-border)", display: "flex", alignItems: "center", justifyContent: "space-between", flex: "none" }}>
+                <span style={{ fontSize: 16, fontWeight: 800, letterSpacing: -0.3 }}>Chat</span>
+                <motion.button whileTap={tap} onClick={() => setOpen(false)} aria-label="Close chat" style={{ width: 30, height: 30, borderRadius: 99, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", color: "var(--f-ink)", cursor: "pointer", fontSize: 14 }}>
+                  ✕
+                </motion.button>
+              </div>
+              <div ref={scrollRef} style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "14px", display: "flex", flexDirection: "column", gap: 12 }}>
+                {chat.length === 0 ? (
+                  <div style={{ margin: "auto", color: "var(--f-faint)", fontSize: 13.5, textAlign: "center" }}>No messages yet — say hi 👋</div>
+                ) : (
+                  chat.map((m) => <ChatRow key={m.id} m={m} />)
+                )}
+              </div>
+              <div style={{ padding: "10px 12px calc(12px + env(safe-area-inset-bottom))", borderTop: "1px solid var(--f-surface-border)", display: "flex", gap: 8, flex: "none" }}>
+                <input
+                  value={text}
+                  onChange={(e) => setText(e.target.value)}
+                  onKeyDown={(e) => e.key === "Enter" && send()}
+                  placeholder="Message the table…"
+                  maxLength={280}
+                  style={{ flex: 1, minWidth: 0, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 12, color: "var(--f-ink)", padding: "10px 12px", fontSize: 14, outline: "none" }}
+                />
+                <motion.button whileTap={text.trim() ? tap : undefined} onClick={send} disabled={!text.trim()} aria-label="Send message" style={{ flex: "none", padding: "0 16px", borderRadius: 12, border: "none", background: "var(--f-primary)", color: "var(--f-primary-ink)", fontWeight: 700, fontSize: 14, cursor: text.trim() ? "pointer" : "default", opacity: text.trim() ? 1 : 0.5, boxShadow: "var(--f-primary-shadow)" }}>
+                  Send
+                </motion.button>
+              </div>
+            </motion.div>
+          </>
+        )}
+      </AnimatePresence>
+    </>
+  );
+}
+
+// ---------------- Marin (anime) theme decor ----------------
+
+/** Deterministic petal field (no RNG so it's stable across renders): each petal
+ *  gets a spread-out column, a size, a fall duration, and a NEGATIVE delay so the
+ *  sky is already full of petals on the first frame instead of starting empty. */
+const MARIN_PETALS = Array.from({ length: 18 }, (_, i) => ({
+  left: (i * 61 + 7) % 100,
+  size: 8 + ((i * 7) % 11),
+  dur: 8 + ((i * 5) % 7),
+  delay: -((i * 1.7) % 12),
+  hue: ["var(--f-petal,#ff9ec9)", "#ffd76a", "#ffffff", "#ff5fa2"][i % 4]!,
+}));
+
+/** Every bundled Marin photo (the downloaded SFW gallery + the original four),
+ *  as public URLs — the source pool for the collage wallpaper. */
+const MARIN_PHOTOS = [
+  ...Array.from({ length: 23 }, (_, i) => `/marin/gallery/g${i + 1}.jpg`),
+  "/marin/field.jpeg", "/marin/beach.jpeg", "/marin/face.jpeg", "/marin/figure.jpeg",
+];
+// Enough tiles to blanket a large screen; cycled through the photo pool with a
+// per-tile stagger so the breathing doesn't pulse in unison. Deterministic (no RNG).
+const MARIN_TILES = Array.from({ length: 48 }, (_, i) => ({
+  img: MARIN_PHOTOS[(i * 5 + (i % 3)) % MARIN_PHOTOS.length]!,
+  delay: -((i * 1.3) % 9),
+}));
+
+/** Decorative layer for the anime theme: a full-background Marin photo collage
+ *  around the table (veiled in the centre for legibility) plus drifting sakura
+ *  petals. Fixed + pointer-events:none, below the table content, so it never
+ *  interferes with play. Rendered by AppShell only when theme==="marin". */
+export function MarinDecor() {
+  return (
+    <>
+      <div className="marin-gallery" aria-hidden="true">
+        <div className="marin-grid">
+          {MARIN_TILES.map((t, i) => (
+            <i key={i} style={{ backgroundImage: `url('${t.img}')`, animationDelay: `${t.delay}s` }} />
+          ))}
+        </div>
+        <div className="marin-veil" />
+      </div>
+      <div className="marin-decor" aria-hidden="true">
+        {MARIN_PETALS.map((p, i) => (
+          <span
+            key={i}
+            className="marin-petal"
+            style={{ left: `${p.left}%`, width: p.size, height: p.size, background: p.hue, animationDuration: `${p.dur}s`, animationDelay: `${p.delay}s` }}
+          />
+        ))}
+      </div>
+    </>
   );
 }
 

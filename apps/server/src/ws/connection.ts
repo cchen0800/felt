@@ -323,6 +323,12 @@ export function registerGame(app: FastifyInstance, registry: TableRegistry, auth
           return send(socket, { t: "handLog", tableId, hands: registry.get(tableId)!.historyFor(userId) });
         }
 
+        case "showCards": {
+          const { tableId, userId } = requireTable();
+          registry.get(tableId)!.showCards(userId, msg.which);
+          return broadcast(tableId);
+        }
+
         case "addBot": {
           const { tableId, userId } = requireTable();
           registry.get(tableId)!.addBot(userId, msg.seatNo, msg.style, msg.buyIn);

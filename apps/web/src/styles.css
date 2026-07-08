@@ -1,6 +1,6 @@
 @import "tailwindcss";
 
-@import url("https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@500;600&family=Playfair+Display:ital,wght@0,600;0,700;1,600;1,700&family=Cormorant+Garamond:ital,wght@0,600;0,700;1,600;1,700&family=Space+Grotesk:wght@500;600;700&family=Righteous&family=JetBrains+Mono:wght@500;600;700&display=swap");
+@import url("https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@500;600&family=Playfair+Display:ital,wght@0,600;0,700;1,600;1,700&family=Cormorant+Garamond:ital,wght@0,600;0,700;1,600;1,700&family=Space+Grotesk:wght@500;600;700&family=Righteous&family=Baloo+2:wght@500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap");
 
 :root {
   color-scheme: dark;
@@ -203,5 +203,158 @@ button {
   100% {
     opacity: 0;
     transform: translate(-50%, -42px);
+  }
+}
+
+/* ============================================================
+   Marin (anime) theme — decorative layer + animations.
+   All scoped to [data-theme="marin"] / the MarinDecor overlay so
+   nothing here touches the other themes. Everything is pointer-
+   events:none and sits below the interactive table content.
+   ============================================================ */
+
+/* Drifting sakura petals. Each .marin-petal gets its own left/size/
+   duration/delay via inline style; the keyframes do the falling +
+   sway + tumble. */
+.marin-decor {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  overflow: hidden;
+}
+.marin-petal {
+  position: absolute;
+  top: -6%;
+  width: 14px;
+  height: 14px;
+  background: var(--f-petal, #ff9ec9);
+  border-radius: 100% 0 100% 0;
+  opacity: 0;
+  will-change: transform, opacity;
+  animation-name: fPetalFall;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+  filter: drop-shadow(0 1px 2px rgba(255, 95, 162, 0.4));
+}
+@keyframes fPetalFall {
+  0% {
+    transform: translateY(-10vh) translateX(0) rotate(0deg);
+    opacity: 0;
+  }
+  8% {
+    opacity: 0.9;
+  }
+  50% {
+    transform: translateY(46vh) translateX(26px) rotate(200deg);
+  }
+  92% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translateY(112vh) translateX(-22px) rotate(420deg);
+    opacity: 0;
+  }
+}
+
+/* A full-viewport photo collage of Marin — tiled edge-to-edge BEHIND the table
+   (z-index 0), so her art fills the whole background around the felt. A radial
+   veil darkens the centre (where the cards + pot live) and thins toward the
+   edges, so the collage reads as a frame around the table without ever hurting
+   legibility. Sits under the petals (z 1) and the table content (z ≥ 2). */
+.marin-gallery {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+.marin-grid {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  grid-auto-rows: 150px;
+  gap: 5px;
+  padding: 5px;
+}
+.marin-grid > i {
+  display: block;
+  border-radius: 10px;
+  background-size: cover;
+  background-position: center 28%;
+  opacity: 0.6;
+  box-shadow: inset 0 0 0 1px rgba(255, 138, 192, 0.18);
+  animation: fTileBreathe 9s ease-in-out infinite;
+}
+@keyframes fTileBreathe {
+  0%,
+  100% {
+    opacity: 0.52;
+  }
+  50% {
+    opacity: 0.7;
+  }
+}
+/* The centre veil: opaque plum over the felt, fading to clear at the edges so the
+   photos show around the rim. Two stacked gradients — a radial hole + a top/bottom
+   darkening for the TopBar/Dock — keep every surface readable. */
+.marin-veil {
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(to bottom, rgba(18, 4, 14, 0.82) 0%, transparent 16%, transparent 84%, rgba(18, 4, 14, 0.86) 100%),
+    radial-gradient(ellipse 58% 54% at 50% 47%, rgba(18, 4, 14, 0.94) 34%, rgba(18, 4, 14, 0.66) 66%, rgba(18, 4, 14, 0.3) 100%);
+}
+@media (max-width: 640px) {
+  .marin-grid {
+    grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+    grid-auto-rows: 118px;
+  }
+}
+
+/* A soft rose glow that breathes over the felt for the anime theme. */
+[data-theme="marin"] .felt-blob {
+  animation: fMarinGlow 5.5s ease-in-out infinite;
+}
+@keyframes fMarinGlow {
+  0%,
+  100% {
+    opacity: 0.7;
+    transform: translateX(-50%) scale(1);
+  }
+  50% {
+    opacity: 1;
+    transform: translateX(-50%) scale(1.12);
+  }
+}
+
+/* The brand wordmark shimmers with a pink→gold sweep on the anime theme. */
+[data-theme="marin"] .marin-shimmer {
+  background: linear-gradient(100deg, #ff8ac0 0%, #ffd76a 40%, #ffffff 50%, #ffd76a 60%, #ff8ac0 100%);
+  background-size: 220% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: fShimmer 4.5s linear infinite;
+}
+@keyframes fShimmer {
+  from {
+    background-position: 220% 0;
+  }
+  to {
+    background-position: -20% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .marin-petal,
+  .marin-mascot,
+  [data-theme="marin"] .felt-blob,
+  [data-theme="marin"] .marin-shimmer {
+    animation: none;
+  }
+  .marin-petal {
+    opacity: 0.7;
   }
 }

@@ -27,3 +27,6 @@ packages/*/dist/
 *.log
 npm-debug.log*
 pnpm-debug.log*
+
+# Raw image source drop (bundled copies live in apps/web/public/marin/)
+Marin Kitagawa/

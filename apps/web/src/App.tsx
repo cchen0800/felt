@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { claimUsername, fetchMe, GOOGLE_LOGIN_URL, uploadAvatar } from "./api";
-import { CreateForm, Dock, HandHistory, Home, HostControls, OvalTable, PrimaryBtn, SeatPicker, SessionSummary, Settings, Settle, SimpleTable, TableChat } from "./components";
+import { ChatSidebar, CreateForm, Dock, HandHistory, Home, HostControls, MarinDecor, OvalTable, PrimaryBtn, SeatPicker, SessionSummary, Settings, Settle, SimpleTable, TableChat } from "./components";
 import { AVATAR_PAINTS, paintIdxForSeed, PlaceholderAvatar, renderAvatarPng } from "./avatars";
 import { connect, deleteTable, landing, requestLobby } from "./socket";
 import { useStore } from "./store";
@@ -168,6 +168,7 @@ function AppShell({
   return (
     <motion.div className={rootDesktop ? "felt-desk" : "felt-frame"} style={rootDesktop ? undefined : { overflow: "hidden" }} variants={screenV} initial="initial" animate="animate" exit="exit">
       <div className="felt-blob" />
+      {theme === "marin" && <MarinDecor />}
       <TopBar
         subScreen={subScreen}
         onExit={() => setScreen("table")}
@@ -194,8 +195,14 @@ function AppShell({
           {content}
         </motion.div>
       </div>
-      {/* Table chat overlays the table (seated or watching) — not the lobby or a sub-screen. */}
-      {view && !inLobby && !subScreen && (seated || watching) && <TableChat desktop={tableDesktop} />}
+      {/* Table chat overlays the table (seated or watching) — not the lobby or a sub-screen.
+          The floating 💬 handles quick reactions + one-liners; ChatSidebar is the full log. */}
+      {view && !inLobby && !subScreen && (seated || watching) && (
+        <>
+          <TableChat desktop={tableDesktop} />
+          <ChatSidebar view={view} desktop={tableDesktop} />
+        </>
+      )}
     </motion.div>
   );
 }
@@ -251,7 +258,7 @@ function TopBar({
           )}
         </AnimatePresence>
         <div style={{ display: "flex", alignItems: "baseline", gap: 9 }}>
-          <span style={{ fontSize: 23, fontWeight: 700, letterSpacing: -0.4, fontFamily: "var(--f-brand-font)", fontStyle: "var(--f-brand-style)", color: "var(--f-brand-color)" }}>Kig</span>
+          <span className="marin-shimmer" style={{ fontSize: 23, fontWeight: 700, letterSpacing: -0.4, fontFamily: "var(--f-brand-font)", fontStyle: "var(--f-brand-style)", color: "var(--f-brand-color)" }}>Kig</span>
           <AnimatePresence mode="wait">
             <motion.span key={tableLabel} initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -4 }} style={{ fontSize: 11, color: "var(--f-faint)", fontFamily: "var(--f-num-font)", maxWidth: 140, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{tableLabel}</motion.span>
           </AnimatePresence>

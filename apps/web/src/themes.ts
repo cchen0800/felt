@@ -3,7 +3,7 @@
  * CSS variables applied to :root. The player's choice is persisted in
  * localStorage and re-applied on every load.
  */
-export type ThemeId = "neon" | "luxe" | "clean" | "claret" | "dusk" | "terminal" | "sandstone";
+export type ThemeId = "neon" | "luxe" | "clean" | "claret" | "dusk" | "terminal" | "sandstone" | "marin";
 
 export interface ThemeMeta {
   label: string;
@@ -245,6 +245,48 @@ export const THEMES: Record<ThemeId, ThemeMeta> = {
       "--f-acting-bg": "#f7e9de", "--f-acting-border": "1px solid #ecd3c2",
       "--f-pot-num": "#2e2116", "--f-frame-border": "#e6dbc6", "--f-robby-name": "#2e2116",
       "--f-felt-bg": "radial-gradient(ellipse at center,#efe6d0 0%,#e2d5ba 100%)", "--f-felt-border": "#cdbf9f", "--f-felt-inner": "rgba(90,60,30,.06)", "--f-felt-logo": "rgba(90,60,30,.05)",
+    },
+  },
+  // An anime theme built around Marin Kitagawa — blonde/pink ombre hair, hot-pink
+  // bandana, sunny sky-blue. Kawaii but readable: a deep plum night felt so the
+  // white cards + pink accents pop, gold chips, and (via styles.css [data-theme=
+  // "marin"]) drifting sakura petals + a shimmer. Decorative art vars point at the
+  // bundled /marin/*.jpeg photos, surfaced by the MarinDecor overlay.
+  marin: {
+    label: "Marin ✿",
+    sub: "Anime · sakura pink & gold",
+    themeColor: "#1c0716",
+    vars: {
+      "--f-chrome-bottom": "#12040e",
+      "--f-bg": "radial-gradient(130% 92% at 50% 4%,#4a123a 0%,#2a0b24 44%,#12040e 100%)",
+      "--f-blob": "radial-gradient(circle,rgba(255,95,162,.26),transparent 70%)",
+      "--f-ink": "#ffe9f3", "--f-muted": "rgba(255,233,243,.6)", "--f-faint": "rgba(255,233,243,.4)",
+      "--f-accent": "#ff5fa2", "--f-accent-ink": "#2a0715",
+      "--f-surface": "rgba(255,255,255,.06)", "--f-surface-border": "rgba(255,95,162,.28)",
+      "--f-elevated": "#2c0f24",
+      "--f-card-face": "linear-gradient(155deg,#fffdff,#ffe7f3)", "--f-card-ink": "#20101a", "--f-card-red": "#ff3d7f",
+      "--f-card-border": "0px solid transparent", "--f-card-shadow": "0 5px 16px rgba(0,0,0,.5)",
+      "--f-hero-shadow": "0 8px 22px rgba(0,0,0,.55),0 0 0 1px rgba(255,95,162,.35)",
+      "--f-back": "repeating-linear-gradient(-45deg,#3a0f2e 0 5px,#7a2a5e 5px 10px)", "--f-back-border": "rgba(255,95,162,.45)",
+      "--f-chip": "linear-gradient(180deg,#ffd76a,#ff5fa2)", "--f-chip-ink": "#2a0d1a",
+      "--f-font": "'Hanken Grotesk',sans-serif", "--f-num-font": "'Space Grotesk',sans-serif",
+      "--f-brand-font": "'Baloo 2','Hanken Grotesk',sans-serif", "--f-brand-style": "normal", "--f-brand-color": "#ff8ac0",
+      "--f-primary": "linear-gradient(180deg,#ff8ac0,#ff4d8d)", "--f-primary-ink": "#2a0715", "--f-primary-shadow": "0 6px 20px rgba(255,77,141,.5)",
+      "--f-dock-fade": "linear-gradient(to top,#12040e 60%,transparent)", "--f-status": "#ff5fa2",
+      "--f-up": "#4bd6a0", "--f-down": "#ff6a8a", "--f-danger": "#ff6a8a", "--f-warn": "#ffcf5a",
+      "--f-avatar-bg": "rgba(255,95,162,.18)", "--f-avatar-ink": "#ffb0d4",
+      "--f-track": "rgba(255,255,255,.07)", "--f-track-fill": "linear-gradient(90deg,#ff4d8d,#ffd76a)",
+      "--f-slot": "rgba(255,255,255,.04)", "--f-slot-border": "rgba(255,95,162,.3)",
+      "--f-slider-track": "rgba(255,255,255,.07)", "--f-slider-fill": "linear-gradient(90deg,#ff4d8d,#ffd76a)", "--f-thumb-ring": "rgba(255,95,162,.4)",
+      "--f-tick": "rgba(255,233,243,.22)", "--f-thumb": "#ffe0ee", "--f-bubble-bg": "#3a1230", "--f-bubble-ink": "#ffe9f3",
+      "--f-glow-soft": "0 0 0 1px rgba(255,95,162,.6),0 0 22px rgba(255,95,162,.34)", "--f-glow-strong": "0 0 0 2px rgba(255,95,162,.95),0 0 34px rgba(255,138,192,.6)",
+      "--f-acting-bg": "rgba(255,95,162,.08)", "--f-acting-border": "1px solid rgba(255,95,162,.34)",
+      "--f-pot-num": "#ff8ac0", "--f-frame-border": "rgba(255,95,162,.18)", "--f-robby-name": "#ffe9f3",
+      "--f-felt-bg": "radial-gradient(ellipse at center,rgba(255,95,162,.09),rgba(18,4,14,.55))", "--f-felt-border": "rgba(255,95,162,.28)", "--f-felt-inner": "rgba(255,138,192,.1)", "--f-felt-logo": "rgba(255,233,243,.06)",
+      // --- marin-only decorative art (used by MarinDecor + styles.css) ---
+      "--f-petal": "#ff9ec9",
+      "--f-marin-lobby": "url('/marin/field.jpeg')",
+      "--f-marin-corner": "url('/marin/face.jpeg')",
     },
   },
 };

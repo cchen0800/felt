@@ -282,6 +282,9 @@ export function joinTable(tableId: string, watch = false) {
  *  as a `handLog` message → store.handLog. Cheap enough to call on every open. */
 export const requestHandHistory = () => send({ t: "handHistory" });
 
+/** Voluntarily flash your hole card(s) after a fold / uncontested win. */
+export const showCards = (which: "both" | "first" | "second") => send({ t: "showCards", which });
+
 export const sit = (seatNo: number, buyIn: number) => send({ t: "sit", seatNo, buyIn });
 export const sendChat = (text: string, kind: "text" | "emoji" = "text") => send({ t: "chat", text, kind });
 export const topUp = (amount: number) => send({ t: "topUp", amount });

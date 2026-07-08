@@ -85,7 +85,7 @@ interface StoredHandSeat {
   userId: string;
   name: string;
   avatarUrl: string | null;
-  holeCards: [string, string] | null;
+  holeCards: [string | null, string | null] | null;
   handRank: string | null;
   won: number;
   net: number;
@@ -142,6 +142,11 @@ export class Table {
   private avatarUrls = new Map<string, string | null>(); // userId -> avatar URL; kept alongside names for departed players
   private lastPayouts: Record<number, bigint> | null = null;
   private reveal = new Set<number>();
+  /** Per-current-hand voluntary card shows: seat → [card0 shown?, card1 shown?].
+   *  Set by `showCards` after a fold / uncontested win (the player chose to flash
+   *  their hand); cleared with `reveal` at the next deal. Separate from `reveal`
+   *  (which is the all-or-nothing showdown reveal) because a show can be one card. */
+  private voluntaryShow = new Map<number, [boolean, boolean]>();
   /** In-memory log of recent completed hands for the "previous hands" viewer.
    *  Newest is pushed last; capped to the most recent HAND_LOG_CAP. Each seat
    *  keeps the occupant's userId (server-only) so `historyFor` can flag "you"
@@ -584,6 +589,7 @@ export class Table {
     this.handNo += 1;
     this.lastPayouts = null;
     this.reveal.clear();
+    this.voluntaryShow.clear();
     this.clearRunoutOffer();
     this.handUsers = new Map(players.map((s) => [s.seatNo, s.userId]));
 
@@ -859,7 +865,7 @@ export class Table {
     const players: StoredHandSeat[] = h.players.map((p) => {
       const seat = this.seats.get(p.seat);
       const shown = this.reveal.has(p.seat) && p.status !== "folded" && p.holeCards !== null;
-      const holeCards: [string, string] | null = shown && p.holeCards ? [p.holeCards[0], p.holeCards[1]] : null;
+      const holeCards: [string | null, string | null] | null = shown && p.holeCards ? [p.holeCards[0], p.holeCards[1]] : null;
       const handRank = holeCards && rankBoard.length >= 3 ? evaluate7([...holeCards, ...rankBoard] as Card[]).name : null;
       const won = n(h.payouts[p.seat] ?? 0n);
       return {
@@ -876,6 +882,51 @@ export class Table {
     });
     this.handLog.push({ handNo: this.handNo, buttonSeat: this.buttonSeat!, boards, pot: n(pot), wentToShowdown, bombPot: h.bombPot ? h.bombPot.mode : null, players });
     if (this.handLog.length > HAND_LOG_CAP) this.handLog.splice(0, this.handLog.length - HAND_LOG_CAP);
+  }
+
+  /** The public reveal mask for a seat once a hand is complete: both cards at a
+   *  contested showdown, plus any card the player voluntarily flashed afterward. */
+  private shownMaskFor(seatNo: number): [boolean, boolean] {
+    const m: [boolean, boolean] = this.reveal.has(seatNo) ? [true, true] : [false, false];
+    const v = this.voluntaryShow.get(seatNo);
+    if (v) return [m[0] || v[0], m[1] || v[1]];
+    return m;
+  }
+
+  /**
+   * Voluntarily reveal your hole card(s) after a hand you didn't show down — a
+   * fold or an uncontested win (a bluff-flash or a slow-roll). Valid only while
+   * THIS hand is complete and you were dealt into it with cards. Reveals to the
+   * whole table (next broadcast) and patches this hand's history entry.
+   */
+  showCards(userId: string, which: "both" | "first" | "second"): void {
+    const h = this.hand;
+    if (!h || h.street !== "complete") throw new Error("you can only show between hands");
+    const seatNo = this.byUser.get(userId);
+    if (seatNo === undefined || this.handUsers.get(seatNo) !== userId) throw new Error("you weren't dealt into that hand");
+    const p = h.players.find((pp) => pp.seat === seatNo);
+    if (!p || !p.holeCards) throw new Error("no cards to show");
+    const cur = this.voluntaryShow.get(seatNo) ?? [false, false];
+    const next: [boolean, boolean] = [cur[0], cur[1]];
+    if (which === "both" || which === "first") next[0] = true;
+    if (which === "both" || which === "second") next[1] = true;
+    this.voluntaryShow.set(seatNo, next);
+    this.patchLogShow(seatNo);
+  }
+
+  /** Fold a just-shown card into this hand's log entry so the history reflects it. */
+  private patchLogShow(seatNo: number): void {
+    const entry = this.handLog.find((e) => e.handNo === this.handNo);
+    const p = this.hand?.players.find((pp) => pp.seat === seatNo);
+    const seat = entry?.players.find((s) => s.seatNo === seatNo);
+    if (!entry || !p || !p.holeCards || !seat) return;
+    const m = this.shownMaskFor(seatNo);
+    seat.holeCards = m[0] || m[1] ? [m[0] ? p.holeCards[0] : null, m[1] ? p.holeCards[1] : null] : null;
+    const board = entry.boards[0] ?? [];
+    seat.handRank =
+      seat.holeCards && seat.holeCards[0] && seat.holeCards[1] && board.length >= 3
+        ? evaluate7([seat.holeCards[0], seat.holeCards[1], ...board] as Card[]).name
+        : null;
   }
 
   /** Recent completed hands for the "previous hands" viewer, NEWEST FIRST, with
@@ -1073,7 +1124,8 @@ export class Table {
         let committed = 0;
         let status: SeatView["status"] = "idle";
         let hasCards = false;
-        let holeCards: [string, string] | null = null;
+        let holeCards: [string | null, string | null] | null = null;
+        let shown: [boolean, boolean] = [false, false];
         let lastAction: SeatView["lastAction"] = null;
 
         // True iff this seat's CURRENT occupant is the one who was dealt into the
@@ -1094,16 +1146,25 @@ export class Table {
             committed = n(p.committedThisRound);
             status = p.status;
             if (p.lastAction) lastAction = { kind: p.lastAction.kind, amount: n(p.lastAction.amount) };
-            hasCards = p.holeCards !== null && p.status !== "folded";
-            const canReveal = isYou || (h.street === "complete" && this.reveal.has(seat.seatNo));
-            if (hasCards && canReveal && p.holeCards) holeCards = [p.holeCards[0], p.holeCards[1]];
+            // Public reveal mask (only once the hand is complete): a contested
+            // showdown reveals both cards; a voluntary show reveals the chosen one(s).
+            if (h.street === "complete") shown = this.shownMaskFor(seat.seatNo);
+            // hasCards keeps the cards on the felt during play (and re-shows a folded
+            // hand the player chose to flash). `holeCards` carries only what THIS
+            // viewer may see: their own both cards, else just the publicly-shown ones.
+            hasCards = (p.holeCards !== null && p.status !== "folded") || shown[0] || shown[1];
+            if (p.holeCards) {
+              if (isYou) holeCards = [p.holeCards[0], p.holeCards[1]];
+              else if (shown[0] || shown[1]) holeCards = [shown[0] ? p.holeCards[0] : null, shown[1] ? p.holeCards[1] : null];
+            }
           }
         }
 
-        // At a contested showdown, name the revealed best hand ("Two Pair", …).
+        // Name the best hand only when BOTH cards are known to this viewer (a full
+        // showdown, or the hero's own hand) — one card can't name a made hand.
         let handRank: string | null = null;
-        if (h && h.street === "complete" && holeCards && h.board.length >= 3) {
-          handRank = evaluate7([...holeCards, ...h.board] as Card[]).name;
+        if (h && h.street === "complete" && holeCards && holeCards[0] && holeCards[1] && h.board.length >= 3) {
+          handRank = evaluate7([holeCards[0], holeCards[1], ...h.board] as Card[]).name;
         }
 
         return {
@@ -1115,6 +1176,7 @@ export class Table {
           status,
           hasCards,
           holeCards,
+          shown,
           handRank,
           isYou,
           isBot: parseBot(seat.userId) !== null,

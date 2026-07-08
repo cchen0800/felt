@@ -103,6 +103,10 @@ export const ClientMsg = z.discriminatedUnion("t", [
   z.object({ t: z.literal("action"), action: GameAction }),
   /** Ask for this table's recent completed-hand history (the "previous hands" viewer). */
   z.object({ t: z.literal("handHistory") }),
+  /** Voluntarily reveal your hole card(s) after a hand you didn't show down (a fold
+   *  or an uncontested win) — a bluff-flash or a slow-roll. Shows to the whole table
+   *  and is recorded in that hand's history. */
+  z.object({ t: z.literal("showCards"), which: z.enum(["both", "first", "second"]) }),
   /** Host-only, between hands: seat a bot of `style` at `seatNo`, buying in `buyIn`. */
   z.object({
     t: z.literal("addBot"),
@@ -159,9 +163,16 @@ export const SeatView = z.object({
   committedThisRound: z.number(),
   status: z.enum(["active", "folded", "allin", "idle"]),
   hasCards: z.boolean(),
-  /** Present ONLY for you, or for a contesting player at showdown. */
-  holeCards: z.array(z.string()).length(2).nullable(),
-  /** Human-readable best hand ("Two Pair", "Flush") — only at a contested showdown. */
+  /** Present for you (both cards), or for cards revealed to the table — at a
+   *  contested showdown (both), or when a player voluntarily SHOWS after the hand.
+   *  A revealed-but-partial hand carries the shown card(s) and `null` for the
+   *  card(s) still hidden (rendered face-down). */
+  holeCards: z.array(z.string().nullable()).length(2).nullable(),
+  /** Which of this seat's cards are PUBLICLY revealed (showdown or voluntary show),
+   *  as `[card0, card1]` booleans. `[false,false]` when the hand is concealed. Lets
+   *  a player's own client know what it has already shown. */
+  shown: z.array(z.boolean()).length(2),
+  /** Human-readable best hand ("Two Pair", "Flush") — only when both cards are shown. */
   handRank: z.string().nullable(),
   isYou: z.boolean(),
   /** A computer opponent — the UI tags it and the host can remove it between hands. */
@@ -244,7 +255,10 @@ export const HandLogSeat = z.object({
   seatNo: z.number(),
   name: z.string(),
   avatarUrl: z.string().nullable(),
-  holeCards: z.array(z.string()).length(2).nullable(),
+  /** Cards this seat exposed this hand — at showdown (both), or by voluntarily
+   *  showing after a fold/uncontested win. `null` overall if nothing was shown;
+   *  a single-card show carries `[card, null]`. */
+  holeCards: z.array(z.string().nullable()).length(2).nullable(),
   handRank: z.string().nullable(),
   /** Chips this seat won in the hand (0 if they didn't win). */
   won: z.number(),

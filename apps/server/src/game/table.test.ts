@@ -173,6 +173,72 @@ describe("hand history — the previous-hands log", () => {
   });
 });
 
+describe("voluntary show — flashing a folded/mucked hand", () => {
+  // seat0=AsKs, seat1=2c7d, seat2=3h8c (from the shared prefix); button=seat0 →
+  // sb=1, bb=2, UTG=0. u0 folds, u1 folds → u2 wins uncontested, hand complete.
+  const foldToUncontested = () => {
+    const deck = deckWith(["2c", "3h", "As", "7d", "8c", "Ks", "4d", "Qs", "Js", "Ts", "5c", "2d", "6c", "9h"]);
+    const t = new Table("t1", cfg, stub);
+    t.sit("u0", "Alice", 0, 100);
+    t.sit("u1", "Bob", 1, 100);
+    t.sit("u2", "Cara", 2, 100);
+    t.startHand("u0", deck);
+    t.act("u0", { kind: "fold" });
+    t.act("u1", { kind: "fold" });
+    return t;
+  };
+
+  it("flashing BOTH cards reveals them to the whole table + the hand log", () => {
+    const t = foldToUncontested();
+    expect(t.hand!.street).toBe("complete");
+    // Before showing, Alice's folded hand is hidden from Bob.
+    expect(t.viewFor("u1").seats.find((s) => s.seatNo === 0)!.holeCards).toBeNull();
+
+    t.showCards("u0", "both");
+    const s0 = t.viewFor("u1").seats.find((s) => s.seatNo === 0)!;
+    expect(s0.holeCards).toEqual(["As", "Ks"]);
+    expect(s0.shown).toEqual([true, true]);
+    // It also lands in this hand's history for everyone.
+    const logSeat = t.historyFor("u1")[0]!.players.find((p) => p.seatNo === 0)!;
+    expect(logSeat.holeCards).toEqual(["As", "Ks"]);
+  });
+
+  it("flashing ONE card reveals only that card (partner stays face-down, no rank)", () => {
+    const t = foldToUncontested();
+    t.showCards("u0", "first");
+    const s0 = t.viewFor("u1").seats.find((s) => s.seatNo === 0)!;
+    expect(s0.holeCards).toEqual(["As", null]); // partner hidden
+    expect(s0.shown).toEqual([true, false]);
+    expect(s0.handRank).toBeNull(); // one card can't name a hand
+    // The owner still sees both of their own cards, with the public mask.
+    const own = t.viewFor("u0").seats.find((s) => s.seatNo === 0)!;
+    expect(own.holeCards).toEqual(["As", "Ks"]);
+    expect(own.shown).toEqual([true, false]);
+  });
+
+  it("rejects showing mid-hand and by someone who wasn't dealt in", () => {
+    const deck = deckWith([]);
+    const t = new Table("t1", cfg, stub);
+    t.sit("u0", "Alice", 0, 100);
+    t.sit("u1", "Bob", 1, 100);
+    t.startHand("u0", deck); // live hand
+    expect(() => t.showCards("u0", "both")).toThrow(); // not complete
+    const done = foldToUncontested();
+    expect(() => done.showCards("u9", "both")).toThrow(); // never sat / dealt in
+  });
+
+  it("clears the show on the next hand (you can't re-flash a past hand)", () => {
+    const t = foldToUncontested();
+    t.showCards("u0", "both");
+    t.startHand("u0"); // next hand deals — reveal + voluntary shows reset
+    expect(t.hand!.street).not.toBe("complete");
+    // Seat 0's cards are its NEW hidden hand, not the flashed AsKs.
+    const s0 = t.viewFor("u1").seats.find((s) => s.seatNo === 0)!;
+    expect(s0.holeCards).toBeNull();
+    expect(s0.shown).toEqual([false, false]);
+  });
+});
+
 describe("settlement after a hand", () => {
   it("nets each player against their buy-in and minimizes transfers", () => {
     const deck = deckWith([
