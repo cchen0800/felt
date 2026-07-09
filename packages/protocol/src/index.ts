@@ -103,6 +103,9 @@ export const ClientMsg = z.discriminatedUnion("t", [
   z.object({ t: z.literal("action"), action: GameAction }),
   /** Ask for this table's recent completed-hand history (the "previous hands" viewer). */
   z.object({ t: z.literal("handHistory") }),
+  /** Ask for the settle-up history of ALL tables ever — live tables' current
+   *  standings plus the permanent archive of closed sessions (newest first). */
+  z.object({ t: z.literal("settlements") }),
   /** Voluntarily reveal your hole card(s) after a hand you didn't show down (a fold
    *  or an uncontested win) — a bluff-flash or a slow-roll. Shows to the whole table
    *  and is recorded in that hand's history. */
@@ -383,6 +386,24 @@ export const LobbyTableView = z.object({
 });
 export type LobbyTableView = z.infer<typeof LobbyTableView>;
 
+/** One row in the lobby's settle-up history — a session's final "who owes whom",
+ *  for both closed sessions (from the permanent archive) and currently-live tables
+ *  (their standings so far). `live` tags the latter; `id` is a stable key. Carries
+ *  no userIds — the embedded SettleView is already redacted. */
+export const SettledSessionView = z.object({
+  id: z.string(),
+  tableId: z.string(),
+  name: z.string(),
+  smallBlind: z.number(),
+  bigBlind: z.number(),
+  handsPlayed: z.number(),
+  startedTs: z.number().nullable(),
+  endedTs: z.number().nullable(), // null while the table is still live
+  live: z.boolean(),
+  settlement: SettleView,
+});
+export type SettledSessionView = z.infer<typeof SettledSessionView>;
+
 export const ServerMsg = z.discriminatedUnion("t", [
   z.object({ t: z.literal("welcome"), serverNow: z.number() }),
   z.object({ t: z.literal("pong"), text: z.string(), serverNow: z.number() }),
@@ -392,6 +413,8 @@ export const ServerMsg = z.discriminatedUnion("t", [
   z.object({ t: z.literal("table"), view: TableView }),
   /** Recent completed hands for a table (newest first) — reply to `handHistory`. */
   z.object({ t: z.literal("handLog"), tableId: z.string(), hands: z.array(HandLogEntry) }),
+  /** Settle-up history for every table ever (newest first) — reply to `settlements`. */
+  z.object({ t: z.literal("settlements"), sessions: z.array(SettledSessionView) }),
   /** The table you're watching was closed by its owner — go back to the lobby. */
   z.object({ t: z.literal("closed"), tableId: z.string() }),
   z.object({ t: z.literal("error"), code: z.string(), msg: z.string() }),

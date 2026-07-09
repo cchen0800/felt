@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { HandLogEntry, LobbyTableView, PersonView, TableView } from "@kig/protocol";
+import type { HandLogEntry, LobbyTableView, PersonView, SettledSessionView, TableView } from "@kig/protocol";
 import type { Me } from "./api";
 
 export type Status = "connecting" | "online" | "offline";
@@ -29,6 +29,9 @@ interface State {
   /** Recent completed hands (newest first) for the "previous hands" viewer.
    *  Pulled on demand from the server; null until first fetched, cleared on exit. */
   handLog: HandLogEntry[] | null;
+  /** Settle-up history for every table ever (live + archived, newest first) — the
+   *  lobby's "past sessions" screen. Pulled on demand; null until first fetched. */
+  settlements: SettledSessionView[] | null;
   set: (p: Partial<State>) => void;
 }
 
@@ -45,5 +48,6 @@ export const useStore = create<State>((set) => ({
   watching: false,
   preselect: null,
   handLog: null,
+  settlements: null,
   set,
 }));

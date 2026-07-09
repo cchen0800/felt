@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AnimatePresence, animate, motion, useAnimationControls, useMotionValue, useSpring, useTransform } from "framer-motion";
-import { BOT_STYLE_META, type BotStyle, type HandLogEntry, type LobbyTableView, type SeatView, type TableView } from "@kig/protocol";
-import { act, addBot, bombNext, createTable, deleteTable, joinTable, lastHand, leave, removeBot, requestHandHistory, runItChoice, sendChat, setActionTime, setAutoDeal, setPaused, setRunItTwice, setStraddle, showCards, sit, startHand, straddle, topUp } from "./socket";
+import { BOT_STYLE_META, type BotStyle, type HandLogEntry, type LobbyTableView, type SeatView, type SettledSessionView, type TableView } from "@kig/protocol";
+import { act, addBot, bombNext, createTable, deleteTable, joinTable, lastHand, leave, removeBot, requestHandHistory, requestSettlements, runItChoice, sendChat, setActionTime, setAutoDeal, setPaused, setRunItTwice, setStraddle, showCards, sit, startHand, straddle, topUp } from "./socket";
 import { claimUsername, logout, uploadAvatar } from "./api";
 import { botEmojiFor, PlaceholderAvatar } from "./avatars";
 import { useStore } from "./store";
@@ -1301,7 +1301,7 @@ function ShowCardsControl({ hero }: { hero: SeatView }) {
   const bothShown = shown[0] && shown[1];
   const noneShown = !shown[0] && !shown[1];
   return (
-    <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={snappy} style={{ display: "flex", alignItems: "center", gap: 8 }}>
+    <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={smooth} style={{ display: "flex", alignItems: "center", gap: 8 }}>
       <span style={{ fontSize: 11, fontWeight: 800, letterSpacing: 0.6, color: "var(--f-faint)" }}>SHOW</span>
       <div style={{ display: "flex", gap: 5 }}>
         {[0, 1].map((i) => (
@@ -1404,13 +1404,17 @@ export function Dock({ view, onSettle, onSummary, desktop = false }: { view: Tab
     const canShow = !!me?.holeCards && !!me.shown && (!me.shown[0] || !me.shown[1]);
     // The between-hands action: any seated player can deal (not host-only) so the
     // table never stalls; else see-results or a "need 2 players" note. When auto-deal
-    // is on the next hand comes on its own, but the button still lets you skip the wait.
+    // is on the next hand comes on its own — show a calm static "dealing…" note
+    // rather than a manual button that fades in and then vanishes the instant the
+    // auto-deal fires (that flash, once per hand, is the between-hands "flicker").
     const betweenAction = view.sessionEnded ? (
       <PrimaryBtn pill label="See results →" onClick={() => onSummary?.()} />
-    ) : dealable ? (
-      <PrimaryBtn pill label={view.lastCall ? "Deal last hand" : view.autoDeal ? "Deal now" : "Deal next hand"} onClick={() => startHand()} />
-    ) : (
+    ) : !dealable ? (
       <span style={{ fontSize: 13, color: "var(--f-faint)" }}>Need 2 players with chips to deal.</span>
+    ) : view.autoDeal ? (
+      <span style={{ fontSize: 13, color: "var(--f-faint)", whiteSpace: "nowrap" }}>{view.lastCall ? "Dealing the last hand…" : "Next hand dealing…"}</span>
+    ) : (
+      <PrimaryBtn pill label={view.lastCall ? "Deal last hand" : "Deal next hand"} onClick={() => startHand()} />
     );
     // Desktop: one centred row (winner note · action · seat controls) at the dock's
     // fixed height, so nothing stacks and the felt never shifts between hands.
@@ -1449,10 +1453,12 @@ export function Dock({ view, onSettle, onSummary, desktop = false }: { view: Tab
                 <div style={{ textAlign: "center", fontSize: 12, color: "var(--f-accent)", fontWeight: 700, letterSpacing: 0.5, marginBottom: 10 }}>THAT WAS THE LAST HAND</div>
                 <PrimaryBtn label="See results →" onClick={() => onSummary?.()} />
               </>
-            ) : dealable ? (
-              <PrimaryBtn pill label={view.lastCall ? "Deal last hand" : view.autoDeal ? "Deal now" : "Deal next hand"} onClick={() => startHand()} />
-            ) : (
+            ) : !dealable ? (
               <div style={{ textAlign: "center", fontSize: 13, color: "var(--f-faint)", padding: "4px 0" }}>Need 2 players with chips to deal.</div>
+            ) : view.autoDeal ? (
+              <div style={{ textAlign: "center", fontSize: 13, color: "var(--f-faint)", padding: "4px 0" }}>{view.lastCall ? "Dealing the last hand…" : "Next hand dealing…"}</div>
+            ) : (
+              <PrimaryBtn pill label={view.lastCall ? "Deal last hand" : "Deal next hand"} onClick={() => startHand()} />
             )}
             <SeatControls view={view} desktop={desktop} />
           </motion.div>
@@ -2229,20 +2235,25 @@ function Avatars({ players, size = 34 }: { players: { name: string; avatarUrl: s
   );
 }
 
-/** The lobby footer: your last finished session's result (kept locally). */
-function LastSessionCard() {
+/** The lobby footer: your last finished session's result (kept locally), tapping
+ *  through to the full history of every table's settle-up. */
+function LastSessionCard({ onHistory }: { onHistory: () => void }) {
   const last = loadLastSession();
   return (
-    <div style={{ marginTop: 4, background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 16, padding: "14px 16px", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+    <motion.button
+      whileTap={tap}
+      onClick={onHistory}
+      style={{ marginTop: 4, width: "100%", textAlign: "left", cursor: "pointer", fontFamily: "inherit", background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 16, padding: "14px 16px", display: "flex", alignItems: "center", justifyContent: "space-between" }}
+    >
       <div>
-        <div style={{ fontSize: 11, color: "var(--f-faint)", fontWeight: 700, letterSpacing: 0.6 }}>LAST SESSION</div>
-        <div style={{ fontSize: 13, color: "var(--f-muted)", marginTop: 3 }}>{last ? `${last.when} · settled up` : "No sessions yet"}</div>
+        <div style={{ fontSize: 11, color: "var(--f-faint)", fontWeight: 700, letterSpacing: 0.6 }}>SESSION HISTORY</div>
+        <div style={{ fontSize: 13, color: "var(--f-muted)", marginTop: 3 }}>{last ? `Last: ${last.when} · settled up` : "See every table's settle-up"}</div>
       </div>
       <div style={{ textAlign: "right" }}>
-        <div style={{ fontFamily: "var(--f-num-font)", fontSize: 18, fontWeight: 700, color: last ? (last.net >= 0 ? "var(--f-up)" : "var(--f-down)") : "var(--f-faint)" }}>{last ? signedUsd(last.net) : "—"}</div>
-        <div style={{ fontSize: 11, color: "var(--f-faint)" }}>{last ? "view →" : "play a hand"}</div>
+        {last && <div style={{ fontFamily: "var(--f-num-font)", fontSize: 18, fontWeight: 700, color: last.net >= 0 ? "var(--f-up)" : "var(--f-down)" }}>{signedUsd(last.net)}</div>}
+        <div style={{ fontSize: 11, color: "var(--f-faint)" }}>View all →</div>
       </div>
-    </div>
+    </motion.button>
   );
 }
 
@@ -2251,7 +2262,7 @@ function LastSessionCard() {
  * a new one and your last-session result. Each card is the join surface — take a
  * seat (→ buy-in) or watch instead — with the ⋮ menu for invite links / delete.
  */
-export function Home({ desktop = false, onCreate }: { desktop?: boolean; onCreate: () => void }) {
+export function Home({ desktop = false, onCreate, onHistory }: { desktop?: boolean; onCreate: () => void; onHistory: () => void }) {
   const lobby = useStore((s) => s.lobby);
   return (
     <div style={{ flex: 1, position: "relative", zIndex: 2, overflowY: "auto", padding: desktop ? "10px 24px 34px" : "10px 20px 28px" }}>
@@ -2286,7 +2297,7 @@ export function Home({ desktop = false, onCreate }: { desktop?: boolean; onCreat
           ＋&nbsp;&nbsp;Start a new table
         </motion.button>
 
-        <LastSessionCard />
+        <LastSessionCard onHistory={onHistory} />
       </div>
     </div>
   );
@@ -3313,6 +3324,141 @@ export function Settle({ view, onClose, desktop = false }: { view: TableView; on
         <PrimaryBtn label="Done — close session" onClick={onClose} />
       </div>
     </div>
+  );
+}
+
+// ---------------- session history (lobby) ----------------
+
+/** Short "when" label for an archived session (client clock vs the stored end ms). */
+function fmtAgo(ts: number): string {
+  const s = Math.max(0, Math.round((Date.now() - ts) / 1000));
+  if (s < 60) return "just now";
+  const m = Math.round(s / 60);
+  if (m < 60) return `${m}m ago`;
+  const h = Math.round(m / 60);
+  if (h < 24) return `${h}h ago`;
+  const d = Math.round(h / 24);
+  return d === 1 ? "yesterday" : `${d}d ago`;
+}
+
+/**
+ * The lobby's session history: the settle-up for EVERY table ever — live tables'
+ * standings so far plus the permanent archive of closed sessions, newest first
+ * (pulled on open). Each session is a one-line result; tap to expand its full
+ * standings + who-owes-whom. Read-only — a snapshot, so no mark-paid here.
+ */
+export function SettleHistory({ desktop = false }: { desktop?: boolean }) {
+  const sessions = useStore((s) => s.settlements);
+  const me = useStore((s) => s.me);
+  const [open, setOpen] = useState<Set<string>>(new Set());
+  useEffect(() => {
+    requestSettlements();
+  }, []);
+  const toggle = (id: string) =>
+    setOpen((prev) => {
+      const n = new Set(prev);
+      if (n.has(id)) n.delete(id);
+      else n.add(id);
+      return n;
+    });
+
+  return (
+    <div style={{ flex: 1, position: "relative", zIndex: 2, overflowY: "auto", padding: desktop ? "10px 24px 34px" : "10px 20px 28px" }}>
+      <div style={{ maxWidth: desktop ? 760 : 620, margin: "0 auto", display: "flex", flexDirection: "column", gap: 16 }}>
+        <div>
+          <div style={{ fontSize: desktop ? 26 : 22, fontWeight: 800, letterSpacing: -0.4 }}>Session history</div>
+          <div style={{ fontSize: 13, color: "var(--f-muted)", marginTop: 3 }}>Every table's settle-up — who owed whom.</div>
+        </div>
+        {sessions === null ? (
+          <div style={{ textAlign: "center", color: "var(--f-faint)", fontSize: 14, padding: "36px 0" }}>Loading…</div>
+        ) : sessions.length === 0 ? (
+          <div style={{ textAlign: "center", color: "var(--f-faint)", fontSize: 14, padding: "36px 0" }}>No sessions yet — play a hand and it'll show up here.</div>
+        ) : (
+          <motion.div variants={staggerV} initial="initial" animate="animate" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            {sessions.map((s) => (
+              <SessionHistoryCard key={s.id} s={s} expanded={open.has(s.id)} onToggle={() => toggle(s.id)} myName={me?.username ?? null} />
+            ))}
+          </motion.div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** One session in the history list: a collapsed result line that expands to full
+ *  standings + the minimized "who owes whom". Highlights the viewer by username
+ *  (the wire carries no ids, so we match names — same basis as the live screen). */
+function SessionHistoryCard({ s, expanded, onToggle, myName }: { s: SettledSessionView; expanded: boolean; onToggle: () => void; myName: string | null }) {
+  const players = [...s.settlement.players].sort((a, b) => b.net - a.net);
+  const isMe = (name: string) => myName != null && name.toLowerCase() === myName.toLowerCase();
+  const winner = players[0];
+  const you = players.find((p) => isMe(p.name));
+  const when = s.live ? "live now" : s.endedTs != null ? fmtAgo(s.endedTs) : "";
+  const summary = !s.settlement.balanced
+    ? "unbalanced"
+    : winner && winner.net > 0
+      ? `${winner.name} ${signedUsd(winner.net)}`
+      : "all square";
+  const label: React.CSSProperties = { fontSize: 11, fontWeight: 700, letterSpacing: 1.2, color: "var(--f-faint)" };
+
+  return (
+    <motion.button
+      variants={itemV}
+      whileTap={tap}
+      onClick={onToggle}
+      style={{ textAlign: "left", cursor: "pointer", fontFamily: "inherit", width: "100%", background: "var(--f-surface)", border: "1px solid var(--f-surface-border)", borderRadius: 16, padding: "14px 16px", display: "flex", flexDirection: "column", gap: expanded ? 14 : 6 }}
+    >
+      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <span style={{ fontSize: 15, fontWeight: 700, color: "var(--f-ink)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{s.name}</span>
+            {s.live && <span style={{ fontSize: 9.5, fontWeight: 800, letterSpacing: 0.6, color: "var(--f-accent-ink)", background: "var(--f-accent)", borderRadius: 99, padding: "2px 7px", flexShrink: 0 }}>LIVE</span>}
+          </div>
+          <div style={{ fontSize: 11.5, color: "var(--f-faint)", marginTop: 2, fontFamily: "var(--f-num-font)" }}>
+            {usd(s.smallBlind)}/{usd(s.bigBlind)} · {s.handsPlayed} {s.handsPlayed === 1 ? "hand" : "hands"}
+            {when ? ` · ${when}` : ""}
+          </div>
+        </div>
+        <div style={{ textAlign: "right", flexShrink: 0 }}>
+          <div style={{ fontSize: 13, fontWeight: 600, color: "var(--f-muted)" }}>{summary}</div>
+          {you && (
+            <div style={{ fontFamily: "var(--f-num-font)", fontSize: 13, fontWeight: 700, color: you.net > 0 ? "var(--f-up)" : you.net < 0 ? "var(--f-down)" : "var(--f-muted)" }}>you {signedUsd(you.net)}</div>
+          )}
+        </div>
+        <span style={{ fontSize: 15, color: "var(--f-faint)", flexShrink: 0, transform: expanded ? "rotate(90deg)" : "none", transition: "transform .18s" }}>›</span>
+      </div>
+
+      {expanded && (
+        <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <div style={label}>STANDINGS</div>
+            {players.map((p, i) => (
+              <StandingRow key={i} name={p.name} net={p.net} isYou={isMe(p.name)} boughtIn={p.boughtIn} chips={p.chips} />
+            ))}
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <div style={label}>WHO OWES WHOM</div>
+            {!s.settlement.balanced ? (
+              <div style={{ padding: 12, borderRadius: 12, background: "var(--f-elevated)", color: "var(--f-danger)", fontSize: 12.5, textAlign: "center" }}>The ledger doesn't balance — chips didn't sum to zero.</div>
+            ) : s.settlement.transfers.length === 0 ? (
+              <div style={{ padding: 12, borderRadius: 12, background: "var(--f-elevated)", color: "var(--f-muted)", fontSize: 13, textAlign: "center" }}>All square — nobody owes anyone.</div>
+            ) : (
+              s.settlement.transfers.map((t, i) => (
+                <div key={i} style={{ display: "flex", alignItems: "center", gap: 10, padding: "11px 14px", borderRadius: 12, background: "var(--f-elevated)", border: "1px solid var(--f-surface-border)" }}>
+                  <PlaceholderAvatar name={t.from} size={26} />
+                  <div style={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: 7, fontSize: 13, fontWeight: 600 }}>
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t.from}</span>
+                    <span style={{ color: "var(--f-faint)", fontSize: 15, flexShrink: 0 }}>→</span>
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t.to}</span>
+                  </div>
+                  <div style={{ fontFamily: "var(--f-num-font)", fontSize: 15, fontWeight: 700, flexShrink: 0 }}>{usd(t.amount)}</div>
+                </div>
+              ))
+            )}
+          </div>
+        </motion.div>
+      )}
+    </motion.button>
   );
 }
 

@@ -1,4 +1,5 @@
 import type { HandEvent } from "@kig/engine";
+import type { SettleView } from "@kig/protocol";
 import type { LedgerEntry } from "./ledger";
 import type { TableConfig } from "./table";
 
@@ -56,6 +57,23 @@ export interface HandArchive {
   finalStacks: { seat: number; stack: string }[];
 }
 
+/**
+ * A finished session's settle-up, archived permanently for the lobby's history
+ * (survives the table row being deleted). `settlement` is the display-ready
+ * SettleView (no userIds). `id` is assigned by the store on write.
+ */
+export interface SettledSession {
+  id: string;
+  tableId: string;
+  name: string;
+  smallBlind: number;
+  bigBlind: number;
+  handsPlayed: number;
+  startedTs: number | null;
+  endedTs: number;
+  settlement: SettleView;
+}
+
 export interface GameStore {
   /** Upsert the durable checkpoint (roster + stacks + ledger + hand number). */
   saveTable(snap: TableSnapshot): Promise<void>;
@@ -65,6 +83,10 @@ export interface GameStore {
   loadTables(): Promise<TableSnapshot[]>;
   /** Completed-hand history for a table, ascending by hand number (audit/tests). */
   handHistory(tableId: string): Promise<HandArchive[]>;
+  /** Snapshot a closing table's final settle-up into the permanent archive. */
+  archiveSettlement(session: Omit<SettledSession, "id">): Promise<void>;
+  /** Every archived settle-up, most recent first (the lobby's session history). */
+  loadSettlements(): Promise<SettledSession[]>;
   /** Permanently drop a table and its history (the owner closed it). */
   deleteTable(id: string): Promise<void>;
 }
@@ -88,6 +110,8 @@ const cloneSnapshot = (s: TableSnapshot): TableSnapshot => ({
 export class InMemoryGameStore implements GameStore {
   private tables = new Map<string, TableSnapshot>();
   private hands = new Map<string, HandArchive[]>();
+  private settlements: SettledSession[] = [];
+  private nextSettlementId = 1;
 
   async saveTable(snap: TableSnapshot): Promise<void> {
     this.tables.set(snap.id, cloneSnapshot(snap));
@@ -103,6 +127,12 @@ export class InMemoryGameStore implements GameStore {
   }
   async handHistory(tableId: string): Promise<HandArchive[]> {
     return [...(this.hands.get(tableId) ?? [])].sort((a, b) => a.handNo - b.handNo);
+  }
+  async archiveSettlement(session: Omit<SettledSession, "id">): Promise<void> {
+    this.settlements.push({ id: String(this.nextSettlementId++), ...session });
+  }
+  async loadSettlements(): Promise<SettledSession[]> {
+    return [...this.settlements].sort((a, b) => b.endedTs - a.endedTs);
   }
   async deleteTable(id: string): Promise<void> {
     this.tables.delete(id);

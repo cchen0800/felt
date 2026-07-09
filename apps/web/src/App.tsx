@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { claimUsername, fetchMe, GOOGLE_LOGIN_URL, uploadAvatar } from "./api";
-import { ChatSidebar, CreateForm, Dock, HandHistory, Home, HostControls, MarinDecor, OvalTable, PrimaryBtn, SeatPicker, SessionSummary, Settings, Settle, SimpleTable, TableChat } from "./components";
+import { ChatSidebar, CreateForm, Dock, HandHistory, Home, HostControls, MarinDecor, OvalTable, PrimaryBtn, SeatPicker, SessionSummary, Settings, Settle, SettleHistory, SimpleTable, TableChat } from "./components";
 import { AVATAR_PAINTS, paintIdxForSeed, PlaceholderAvatar, renderAvatarPng } from "./avatars";
 import { connect, deleteTable, landing, requestLobby } from "./socket";
 import { useStore } from "./store";
@@ -10,7 +10,7 @@ import { loadThemeId, setTheme, type ThemeId } from "./themes";
 import { loadLayout, setLayout, type LayoutPref } from "./layout";
 
 /** The overlay screens layered on top of the lobby/table. */
-type Screen = "table" | "settings" | "settle" | "host" | "summary" | "config" | "hands";
+type Screen = "table" | "settings" | "settle" | "host" | "summary" | "config" | "hands" | "history";
 
 export function App() {
   const { view, me, mode, watching } = useStore();
@@ -88,7 +88,7 @@ function AppShell({
 }) {
   const inLobby = mode === "lobby";
   const seated = !!view && view.youSeat !== null;
-  const subScreen = screen === "settings" || screen === "host" || screen === "summary" || screen === "settle" || screen === "config" || screen === "hands";
+  const subScreen = screen === "settings" || screen === "host" || screen === "summary" || screen === "settle" || screen === "config" || screen === "hands" || screen === "history";
 
   // "Done — close session" ends the table. The host deletes it — the server then
   // pushes {t:"closed"} to everyone, bouncing all seated players to the lobby — and
@@ -104,6 +104,8 @@ function AppShell({
   const screenKey =
     screen === "settings"
       ? "settings"
+      : screen === "history"
+        ? "history"
       : screen === "hands"
         ? "hands"
         : screen === "config"
@@ -137,6 +139,8 @@ function AppShell({
   const content =
     screen === "settings" ? (
       <Settings current={theme} onPick={pickTheme} layout={layout} onPickLayout={pickLayout} view={view} desktop={desktop} />
+    ) : screen === "history" ? (
+      <SettleHistory desktop={desktop} />
     ) : screen === "config" ? (
       <CreateForm desktop={desktop} onDone={() => setScreen("table")} />
     ) : screen === "hands" && view ? (
@@ -148,7 +152,7 @@ function AppShell({
     ) : screen === "host" && view && view.isHost ? (
       <HostControls view={view} desktop={desktop} onSettle={() => setScreen("summary")} />
     ) : inLobby ? (
-      <Home desktop={desktop} onCreate={() => setScreen("config")} />
+      <Home desktop={desktop} onCreate={() => setScreen("config")} onHistory={() => setScreen("history")} />
     ) : !view ? (
       <Center>Connecting to the table…</Center>
     ) : view.youSeat === null && !watching ? (

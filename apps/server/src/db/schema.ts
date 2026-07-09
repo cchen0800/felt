@@ -3,6 +3,7 @@ import {
   bigint,
   boolean,
   customType,
+  index,
   integer,
   jsonb,
   pgTable,
@@ -159,4 +160,29 @@ export const completedHands = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => ({ pk: primaryKey({ columns: [t.tableId, t.handNo] }) }),
+);
+
+/**
+ * Permanent settle-up archive (the lobby's "past sessions" history). A game_tables
+ * row is DELETED when its table is closed or idle-swept, taking its seats/ledger/
+ * hands with it — so just before that delete we snapshot the FINAL settle-up here.
+ * Deliberately standalone (no FK to game_tables) so it outlives the table. The
+ * `settlement` jsonb is the display-ready SettleView (names/avatars/nets/transfers
+ * — carries NO userIds, same privacy rule as the wire), so a session's who-owes-whom
+ * survives forever without keeping the full table around.
+ */
+export const settledSessions = pgTable(
+  "settled_sessions",
+  {
+    id: uuid("id").primaryKey().default(sql`gen_random_uuid()`),
+    tableId: text("table_id").notNull(), // the (reusable) join code at settle time
+    name: text("name").notNull(),
+    smallBlind: integer("small_blind").notNull(),
+    bigBlind: integer("big_blind").notNull(),
+    handsPlayed: integer("hands_played").notNull(),
+    startedTs: bigint("started_ts", { mode: "number" }), // session start, epoch ms (null = legacy)
+    endedTs: bigint("ended_ts", { mode: "number" }).notNull(), // when the table closed, epoch ms
+    settlement: jsonb("settlement").notNull(), // SettleView (players + transfers + balanced)
+  },
+  (t) => ({ endedIdx: index("settled_sessions_ended_idx").on(t.endedTs) }),
 );

@@ -170,6 +170,7 @@ function open() {
       // for a table we just left must not leak into the new screen).
       if (target?.kind === "table" && target.tableId === m.tableId) useStore.setState({ handLog: m.hands });
     } else if (m.t === "lobby") useStore.setState({ lobby: m.tables, lobbyPeople: m.players, error: null });
+    else if (m.t === "settlements") useStore.setState({ settlements: m.sessions });
     else if (m.t === "created") joinTable(m.tableId); // hop straight into the table we just made
     else if (m.t === "closed") enterLobby(); // the table's owner closed it — back to the lobby
     else if (m.t === "error") {
@@ -282,8 +283,34 @@ export function joinTable(tableId: string, watch = false) {
  *  as a `handLog` message → store.handLog. Cheap enough to call on every open. */
 export const requestHandHistory = () => send({ t: "handHistory" });
 
-/** Voluntarily flash your hole card(s) after a fold / uncontested win. */
-export const showCards = (which: "both" | "first" | "second") => send({ t: "showCards", which });
+/** Pull the settle-up history for every table ever (live + archived, newest
+ *  first) for the lobby's "past sessions" screen. Reply → store.settlements. */
+export const requestSettlements = () => send({ t: "settlements" });
+
+/** Voluntarily flash your hole card(s) after a fold / uncontested win. Reflected
+ *  optimistically the instant you tap (the tapped card dims to "shown" now, not a
+ *  round-trip later — CLAUDE.md UX rule); the authoritative view confirms it ~1 RTT
+ *  on. We also patch the reconciliation baselines so an incoming broadcast landing
+ *  in that window can't momentarily un-reveal what you just showed. */
+export const showCards = (which: "both" | "first" | "second"): void => {
+  send({ t: "showCards", which });
+  const patch = (v: TableView | null): TableView | null => {
+    if (!v) return v;
+    return {
+      ...v,
+      seats: v.seats.map((s) =>
+        s.isYou && s.shown
+          ? { ...s, shown: [s.shown[0] || which !== "second", s.shown[1] || which !== "first"] }
+          : s,
+      ),
+    };
+  };
+  const cur = patch(useStore.getState().view);
+  if (cur) useStore.setState({ view: cur });
+  latestReal = patch(latestReal);
+  lastReal = patch(lastReal);
+  if (pending) pending = patch(pending);
+};
 
 export const sit = (seatNo: number, buyIn: number) => send({ t: "sit", seatNo, buyIn });
 export const sendChat = (text: string, kind: "text" | "emoji" = "text") => send({ t: "chat", text, kind });

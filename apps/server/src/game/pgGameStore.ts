@@ -1,7 +1,8 @@
-import { asc, eq } from "drizzle-orm";
+import { asc, desc, eq } from "drizzle-orm";
+import type { SettleView } from "@kig/protocol";
 import { db, schema } from "../db";
 import { env } from "../env";
-import { InMemoryGameStore, type GameStore, type HandArchive, type TableSnapshot } from "./gameStore";
+import { InMemoryGameStore, type GameStore, type HandArchive, type SettledSession, type TableSnapshot } from "./gameStore";
 import type { TableConfig } from "./table";
 import type { LedgerEntry, LedgerKind } from "./ledger";
 
@@ -160,6 +161,37 @@ export class PgGameStore implements GameStore {
       events: r.events as HandArchive["events"],
       payouts: r.payouts as Record<string, string>,
       finalStacks: r.finalStacks as { seat: number; stack: string }[],
+    }));
+  }
+
+  async archiveSettlement(session: Omit<SettledSession, "id">): Promise<void> {
+    await this.d.insert(schema.settledSessions).values({
+      tableId: session.tableId,
+      name: session.name,
+      smallBlind: session.smallBlind,
+      bigBlind: session.bigBlind,
+      handsPlayed: session.handsPlayed,
+      startedTs: session.startedTs,
+      endedTs: session.endedTs,
+      settlement: session.settlement,
+    });
+  }
+
+  async loadSettlements(): Promise<SettledSession[]> {
+    const rows = await this.d
+      .select()
+      .from(schema.settledSessions)
+      .orderBy(desc(schema.settledSessions.endedTs));
+    return rows.map((r) => ({
+      id: r.id,
+      tableId: r.tableId,
+      name: r.name,
+      smallBlind: r.smallBlind,
+      bigBlind: r.bigBlind,
+      handsPlayed: r.handsPlayed,
+      startedTs: r.startedTs ?? null,
+      endedTs: r.endedTs,
+      settlement: r.settlement as SettleView,
     }));
   }
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { FULL_DECK, type Card } from "@kig/engine";
-import { InMemoryGameStore, type GameStore, type HandArchive, type TableSnapshot } from "./gameStore";
+import { InMemoryGameStore, type GameStore, type HandArchive, type SettledSession, type TableSnapshot } from "./gameStore";
 import { PgGameStore } from "./pgGameStore";
 import { TableRegistry } from "./table";
 
@@ -257,6 +257,14 @@ class OrderingGameStore implements GameStore {
   async handHistory(id: string): Promise<HandArchive[]> {
     return [...(this.hands.get(id) ?? [])];
   }
+  settlements: Omit<SettledSession, "id">[] = [];
+  async archiveSettlement(s: Omit<SettledSession, "id">): Promise<void> {
+    await this.tick();
+    this.settlements.push(s);
+  }
+  async loadSettlements(): Promise<SettledSession[]> {
+    return this.settlements.map((s, i) => ({ id: String(i), ...s }));
+  }
   async deleteTable(id: string): Promise<void> {
     await this.tick();
     this.tables.delete(id);
@@ -276,6 +284,47 @@ describe("write-behind persistence is serialized (FK-safe, ordered)", () => {
     expect(snap!.handNo).toBe(1);
     expect(snap!.seats.find((s) => s.seatNo === 0)!.stack).toBe(104n); // final, not pre-hand
     expect(await store.handHistory("main")).toHaveLength(1);
+  });
+});
+
+describe("settle-up history archive", () => {
+  it("lists a live table's standings, then archives the final settle-up on removal", async () => {
+    const store = new InMemoryGameStore();
+    const reg = new TableRegistry(store, stub);
+    playOneHand(reg); // seat0 wins the 6 pot: Alice +4, Bob −2, Cara −2
+    await reg.flush();
+
+    // While live, it appears in the history tagged `live` with current standings.
+    const live = await reg.settlementHistory("u0");
+    expect(live).toHaveLength(1);
+    expect(live[0]!.live).toBe(true);
+    expect(live[0]!.tableId).toBe("main");
+    expect(live[0]!.handsPlayed).toBe(1);
+    expect(live[0]!.settlement.players.find((p) => p.name === "Alice")!.net).toBe(4);
+
+    // Closing the table archives the final settle-up, then deletes the table.
+    reg.remove("main");
+    await reg.flush();
+    expect(reg.get("main")).toBeUndefined();
+
+    const hist = await reg.settlementHistory("u0");
+    expect(hist).toHaveLength(1);
+    expect(hist[0]!.live).toBe(false);
+    expect(hist[0]!.handsPlayed).toBe(1);
+    expect(hist[0]!.settlement.balanced).toBe(true);
+    expect(hist[0]!.settlement.players.find((p) => p.name === "Alice")!.net).toBe(4);
+    expect(hist[0]!.settlement.players.find((p) => p.name === "Bob")!.net).toBe(-2);
+  });
+
+  it("does not archive a table that never dealt a hand", async () => {
+    const store = new InMemoryGameStore();
+    const reg = new TableRegistry(store, stub);
+    const t = reg.getOrCreate("empty");
+    t.sit("u0", "Alice", 0, 100); // bought in, but no hand ever played
+    await reg.flush();
+    reg.remove("empty");
+    await reg.flush();
+    expect(await store.loadSettlements()).toHaveLength(0);
   });
 });
 

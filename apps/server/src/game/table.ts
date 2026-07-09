@@ -12,10 +12,10 @@ import {
   type HandState,
   type LegalActions,
 } from "@kig/engine";
-import type { BombPotMode, BotStyle, HandLogEntry, LegalView, LobbyTableView as LobbyView, SeatView, SettleView, TableView } from "@kig/protocol";
+import type { BombPotMode, BotStyle, HandLogEntry, LegalView, LobbyTableView as LobbyView, SeatView, SettledSessionView, SettleView, TableView } from "@kig/protocol";
 import { realClock, type Clock, type TimerHandle } from "./clock";
 import { botName, botUserId, decideBotAction, parseBot } from "./botPolicy";
-import { InMemoryGameStore, type GameStore, type HandArchive, type TableSnapshot } from "./gameStore";
+import { InMemoryGameStore, type GameStore, type HandArchive, type SettledSession, type TableSnapshot } from "./gameStore";
 import { SessionLedger, type Settlement } from "./ledger";
 import { cryptoRandomInt } from "./rng";
 
@@ -962,6 +962,27 @@ export class Table {
     return this.ledger.settlement(remaining);
   }
 
+  /** Snapshot this table's FINAL settle-up for the permanent lobby history, or
+   *  null when there's nothing worth keeping (no hand was ever dealt). Called just
+   *  before the table is removed (host close / idle sweep), while the roster +
+   *  ledger are still intact. No viewer → every row's `isYou` is false; the client
+   *  re-marks "you" by matching the username. */
+  settlementArchive(): Omit<SettledSession, "id"> | null {
+    if (this.handNo === 0) return null;
+    const settlement = this.settleView("");
+    if (settlement.players.length === 0) return null;
+    return {
+      tableId: this.id,
+      name: tableName(this.config, this.id),
+      smallBlind: this.config.smallBlind,
+      bigBlind: this.config.bigBlind,
+      handsPlayed: this.handNo,
+      startedTs: this.startedTs,
+      endedTs: this.clock.now(),
+      settlement,
+    };
+  }
+
   /** Client-facing settle-up: per-player nets + the minimized transfers, with
    * display names (kept even for players who have left). Chips settle 1:1 with $. */
   settleView(viewerId: string): SettleView {
@@ -1096,6 +1117,26 @@ export class Table {
       players: [...this.seats.values()]
         .sort((a, b) => a.seatNo - b.seatNo)
         .map((s) => ({ name: s.name, avatarUrl: s.avatarUrl })),
+    };
+  }
+
+  /** This LIVE table as a row in the lobby's settle-up history — its standings so
+   *  far, tagged `live` with no end time. Null before any hand is dealt (nothing to
+   *  settle). Mirrors `settlementArchive` so a live and a just-closed table read the
+   *  same in the history list. */
+  liveSettlementView(viewerId: string): SettledSessionView | null {
+    if (this.handNo === 0) return null;
+    return {
+      id: `live:${this.id}`,
+      tableId: this.id,
+      name: tableName(this.config, this.id),
+      smallBlind: this.config.smallBlind,
+      bigBlind: this.config.bigBlind,
+      handsPlayed: this.handNo,
+      startedTs: this.startedTs,
+      endedTs: null,
+      live: true,
+      settlement: this.settleView(viewerId),
     };
   }
 
@@ -1318,13 +1359,20 @@ export class TableRegistry {
     return this.tables.get(id);
   }
 
-  /** Permanently remove a table (the owner closed it) — from memory and the store. */
+  /** Permanently remove a table (the owner closed it) — from memory and the store.
+   *  Its final settle-up is archived to the permanent history FIRST (the table's
+   *  own rows are about to be deleted), then the table is dropped. */
   remove(id: string): void {
     const t = this.tables.get(id);
     if (!t) return;
+    const archive = t.settlementArchive(); // capture while roster + ledger are intact
     t.dispose(); // kill pending timers first, or a late fire would re-persist the row
     this.tables.delete(id);
-    this.enqueue(id, () => this.store.deleteTable(id)); // ordered after any pending saves
+    // Ordered after any pending saves: archive the settle-up, then delete the table.
+    this.enqueue(id, async () => {
+      if (archive) await this.store.archiveSettlement(archive);
+      await this.store.deleteTable(id);
+    });
   }
 
   /**
@@ -1348,6 +1396,29 @@ export class TableRegistry {
   /** Every live table, for the lobby (newest first). */
   list(): Table[] {
     return [...this.tables.values()].reverse();
+  }
+
+  /** The lobby's settle-up history: every LIVE table's current standings plus the
+   *  permanent archive of closed sessions, newest first. Live tables (still going)
+   *  sort above the archive; the archive is already newest-first by end time. */
+  async settlementHistory(viewerId: string): Promise<SettledSessionView[]> {
+    const live = [...this.tables.values()]
+      .map((t) => t.liveSettlementView(viewerId))
+      .filter((v): v is SettledSessionView => v !== null)
+      .sort((a, b) => (b.startedTs ?? 0) - (a.startedTs ?? 0));
+    const archived: SettledSessionView[] = (await this.store.loadSettlements()).map((s) => ({
+      id: s.id,
+      tableId: s.tableId,
+      name: s.name,
+      smallBlind: s.smallBlind,
+      bigBlind: s.bigBlind,
+      handsPlayed: s.handsPlayed,
+      startedTs: s.startedTs,
+      endedTs: s.endedTs,
+      live: false,
+      settlement: s.settlement,
+    }));
+    return [...live, ...archived];
   }
 
   /** A short, unambiguous, human-shareable join code (no 0/O/1/I). */

@@ -323,6 +323,15 @@ export function registerGame(app: FastifyInstance, registry: TableRegistry, auth
           return send(socket, { t: "handLog", tableId, hands: registry.get(tableId)!.historyFor(userId) });
         }
 
+        case "settlements": {
+          // The lobby's "past sessions" history: every table ever (live + archived),
+          // newest first. Pull-based, reply only to the asker. Auth-gated like the
+          // lobby — the payload carries no userIds, but it's still member-only data.
+          if (!requireAuth()) return;
+          const sessions = await registry.settlementHistory(conn.userId!);
+          return send(socket, { t: "settlements", sessions });
+        }
+
         case "showCards": {
           const { tableId, userId } = requireTable();
           registry.get(tableId)!.showCards(userId, msg.which);
